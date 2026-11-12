@@ -1044,7 +1044,8 @@ export default function App() {
 
           {currentView === 'history' && (
             <HistoryView 
-              trips={completedLedger} 
+              riderStoreId={riderStoreId}
+              riderToken={riderToken}
               onBack={() => setCurrentView('map')} 
             />
           )}
