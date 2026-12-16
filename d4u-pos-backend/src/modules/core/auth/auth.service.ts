@@ -2,7 +2,10 @@ import {
   Injectable,
   UnauthorizedException,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
+import { randomInt } from 'crypto';
+import { MailService } from '../../../common/mail/mail.service';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
@@ -13,6 +16,7 @@ export class AuthService {
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
+    private mail: MailService,
   ) {}
 
   // ---------------------------------------------------------------
@@ -274,6 +278,117 @@ export class AuthService {
 
     const payload = await this.buildTokenPayload(user);
     return this.issueTokenPair(payload, deviceId, user.id);
+  }
+
+  // ---------------------------------------------------------------
+  // FORGOT PASSWORD — email OTP
+  // Always answers with the same generic message so the endpoint cannot be
+  // used to discover which phones/emails have accounts.
+  // ---------------------------------------------------------------
+  private static readonly OTP_TTL_MS = 10 * 60 * 1000;
+  private static readonly OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+  private static readonly OTP_MAX_ATTEMPTS = 5;
+  private static readonly RESET_GENERIC_MESSAGE =
+    'If an account with an email on file exists, a 6-digit verification code has been sent to it. It is valid for 10 minutes.';
+
+  private async findUserForReset(identifier: string) {
+    const id = identifier.trim();
+    if (!id) return null;
+    if (id.includes('@')) {
+      const matches = await this.prisma.user.findMany({
+        where: { email: { equals: id, mode: 'insensitive' } },
+        take: 2,
+      });
+      // Ambiguous email shared by several accounts: refuse (use phone instead).
+      return matches.length === 1 ? matches[0] : null;
+    }
+    return this.prisma.user.findUnique({ where: { phone: id } });
+  }
+
+  private maskEmail(email: string) {
+    const [name, domain] = email.split('@');
+    return `${name.slice(0, 2)}${'*'.repeat(Math.max(1, name.length - 2))}@${domain}`;
+  }
+
+  async requestPasswordReset(identifier: string) {
+    const generic = { success: true, message: AuthService.RESET_GENERIC_MESSAGE };
+    const user = await this.findUserForReset(identifier);
+    if (!user || user.status !== 'ACTIVE' || !user.email) return generic;
+
+    const last = await this.prisma.passwordResetOtp.findFirst({
+      where: { user_id: user.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (last && Date.now() - last.createdAt.getTime() < AuthService.OTP_RESEND_COOLDOWN_MS) {
+      return generic; // silently honour cooldown (no enumeration, no spam)
+    }
+
+    const otp = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const otp_hash = await bcrypt.hash(otp, 10);
+
+    // Invalidate older unused codes, then store the new one.
+    await this.prisma.passwordResetOtp.updateMany({
+      where: { user_id: user.id, used_at: null },
+      data: { used_at: new Date() },
+    });
+    await this.prisma.passwordResetOtp.create({
+      data: {
+        user_id: user.id,
+        otp_hash,
+        expires_at: new Date(Date.now() + AuthService.OTP_TTL_MS),
+      },
+    });
+
+    await this.mail.send(
+      user.email,
+      'D4U POS — password reset code',
+      `Your D4U POS verification code is ${otp}.\nIt is valid for 10 minutes. If you did not request this, ignore this email — your password is unchanged.`,
+      `<div style="font-family:Arial,sans-serif"><p>Your D4U POS verification code is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${otp}</p><p>It is valid for 10 minutes. If you did not request this, ignore this email — your password is unchanged.</p></div>`,
+      user.brand_id,
+    );
+    return generic;
+  }
+
+  async resetPasswordWithOtp(identifier: string, otp: string, newPin: string) {
+    const invalid = new BadRequestException('Invalid or expired verification code.');
+    const user = await this.findUserForReset(identifier);
+    if (!user || user.status !== 'ACTIVE') throw invalid;
+
+    const record = await this.prisma.passwordResetOtp.findFirst({
+      where: { user_id: user.id, used_at: null },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!record || record.expires_at < new Date() || record.attempts >= AuthService.OTP_MAX_ATTEMPTS) {
+      throw invalid;
+    }
+
+    const ok = await bcrypt.compare(otp, record.otp_hash);
+    if (!ok) {
+      await this.prisma.passwordResetOtp.update({
+        where: { id: record.id },
+        data: { attempts: { increment: 1 } },
+      });
+      throw invalid;
+    }
+
+    const hashedPin = await bcrypt.hash(newPin, 10);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.passwordResetOtp.update({ where: { id: record.id }, data: { used_at: now } }),
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          hashedPin,
+          must_change_password: false,
+          password_changed_at: now,
+          password_reset_at: now,
+        },
+      }),
+      // Kick out every existing session (anyone holding the old password).
+      this.prisma.refreshToken.updateMany({ where: { user_id: user.id }, data: { is_revoked: true } }),
+    ]);
+
+    return { success: true, message: 'Password reset successfully. You can now log in with the new password.' };
   }
 
   // ---------------------------------------------------------------

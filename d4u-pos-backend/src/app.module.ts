@@ -11,6 +11,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 
 // Core Modules (پہلے سے موجود)
 import { AuthModule } from './modules/core/auth/auth.module';
+import { MailModule } from './common/mail/mail.module';
 import { PrismaModule } from './database/prisma/prisma.module';
 import { InventoryModule } from './modules/business/inventory/inventory.module';
 import { DealModule } from './modules/business/deal/deal.module';
@@ -46,6 +47,7 @@ import { KitchenModule } from './modules/business/kitchen/kitchen.module';
     ThrottlerModule.forRoot([{ ttl: 60000, limit: 5 }]),
     ScheduleModule.forRoot(),
     PrismaModule,
+    MailModule,
     AuthModule,
     CatalogModule,
     PosOrdersModule,

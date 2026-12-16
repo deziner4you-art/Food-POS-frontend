@@ -6,6 +6,7 @@ import type { AdminModuleKey } from './context/AdminContext';
 import { PackageProvider } from './context/PackageContext';
 import { getDeviceId, storeTokens, clearTokens, refreshAccessToken } from './utils/session';
 import GlobalErrorToast from './components/GlobalErrorToast';
+import ForgotPasswordModal from './components/ForgotPasswordModal';
 import GlobalHeader from './components/workspace/GlobalHeader';
 
 import StaffPermissions from './pages/StaffPermissions';
@@ -26,8 +27,9 @@ import RecycleBin from './pages/RecycleBin';
 import HealthDashboard from './pages/HealthDashboard';
 import PurchaseManager from './pages/PurchaseManager';
 import DeliveryExceptions from './pages/DeliveryExceptions';
+import EmailSettings from './pages/EmailSettings';
 
-import { Megaphone, ShieldCheck, ChevronLeft, ChevronRight, Building2 } from 'lucide-react';
+import { Megaphone, ShieldCheck, ChevronLeft, ChevronRight, Building2, Mail } from 'lucide-react';
 import { Toaster } from 'react-hot-toast';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
@@ -82,6 +84,10 @@ function AdminLayout({ children, onLogout, user, forceBootstrap }: { children: R
     navItems.push({ path: '/saas', label: 'SaaS Setup', icon: ShieldCheck, color: 'text-purple-400', bg: 'bg-purple-500/20' });
     navItems.push({ path: '/branches', label: 'Branches (Stores)', icon: Store, color: 'text-teal-400', bg: 'bg-teal-500/20' });
     navItems.push({ path: '/health', label: 'System Health', icon: Activity, color: 'text-emerald-400', bg: 'bg-emerald-500/20' });
+  }
+
+  if (!forceBootstrap && !isBranchEntered && ['Super Admin', 'Brand Owner', 'Business Owner'].includes(user?.role)) {
+    navItems.push({ path: '/email-settings', label: 'Email Settings', icon: Mail, color: 'text-sky-400', bg: 'bg-sky-500/20' });
   }
 
   return (
@@ -236,6 +242,7 @@ function MainApp({ user, handleLogout }: { user: any, handleLogout: () => void }
         {/* Super Admin Routes */}
         <Route path="/setup" element={<SetupWizard />} />
         <Route path="/saas" element={<SuperAdmin />} />
+        <Route path="/email-settings" element={<EmailSettings />} />
         <Route path="/branches" element={<StoreManager />} />
         <Route path="/recycle-bin" element={<RecycleBin />} />
         <Route path="/health" element={<HealthDashboard />} />
@@ -251,6 +258,7 @@ export default function App() {
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [showForgot, setShowForgot] = useState(false);
 
   useEffect(() => {
     // 1. Fetch system settings to check if Auth is enforced
@@ -391,6 +399,9 @@ export default function App() {
               />
             </div>
             {error && <p className="text-red-400 text-xs font-bold text-center">{error}</p>}
+            <div className="text-right">
+              <button type="button" onClick={() => setShowForgot(true)} className="text-xs text-slate-400 hover:text-[#ec4899] underline">Forgot password?</button>
+            </div>
             <button type="submit" className="w-full bg-[#ec4899] hover:bg-pink-600 text-white font-bold py-3 rounded-xl transition-colors mt-4">
               Access HQ
             </button>
@@ -407,6 +418,7 @@ export default function App() {
             </div>
           </form>
         </div>
+        {showForgot && <ForgotPasswordModal backendUrl={BACKEND_URL} onClose={() => setShowForgot(false)} />}
       </div>
     );
   }

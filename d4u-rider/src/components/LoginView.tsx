@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Navigation, Loader2 } from 'lucide-react';
+import ForgotPasswordModal from './ForgotPasswordModal';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
 
@@ -12,6 +13,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [showForgot, setShowForgot] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +118,10 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
             />
           </div>
 
+          <div className="text-right">
+            <button type="button" onClick={() => setShowForgot(true)} className="text-xs text-slate-400 underline">Forgot PIN?</button>
+          </div>
+
           {error && (
             <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-red-400 text-sm font-medium text-center animate-shake">
               {error}
@@ -131,6 +137,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           </button>
         </form>
         
+        {showForgot && <ForgotPasswordModal backendUrl={BACKEND_URL} onClose={() => setShowForgot(false)} />}
         <p className="text-center text-xs text-slate-500 mt-8 font-medium">
           Only authorized branch riders can access this system.
         </p>

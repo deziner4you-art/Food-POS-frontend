@@ -22,6 +22,7 @@ model Brand {
   restored_at    DateTime?
   restored_by    String?
   menu_strategy  String    @default("UNIFIED") // UNIFIED or INDEPENDENT
+  email_settings BrandEmailSettings?
 
   currency       String @default("PKR")
   vat_percentage Float  @default(0)
@@ -253,10 +254,48 @@ model User {
   assignments          UserAssignment[] @relation("UserAssignments")
   managed_assignments  UserAssignment[] @relation("ReportingManager")
   refresh_tokens       RefreshToken[]
+  password_reset_otps  PasswordResetOtp[]
 }
 
 // -------------------------------------------------------------
 // NEW ENTERPRISE RBAC & IDENTITY
+// -------------------------------------------------------------
+// PER-BRAND (rental tenant) SMTP SETTINGS — password stored AES-256-GCM encrypted
+// -------------------------------------------------------------
+model BrandEmailSettings {
+  id            Int      @id @default(autoincrement())
+  brand_id      Int      @unique
+  enabled       Boolean  @default(true)
+  smtp_host     String   @default("smtp.gmail.com")
+  smtp_port     Int      @default(587)
+  smtp_secure   Boolean  @default(false)
+  smtp_user     String
+  smtp_pass_enc String
+  from_name     String?
+  updatedAt     DateTime @updatedAt
+  createdAt     DateTime @default(now())
+
+  brand Brand @relation(fields: [brand_id], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// FORGOT PASSWORD — one-time codes (hashed, short-lived, attempt-limited)
+// -------------------------------------------------------------
+model PasswordResetOtp {
+  id         Int       @id @default(autoincrement())
+  user_id    Int
+  otp_hash   String
+  channel    String    @default("EMAIL")
+  attempts   Int       @default(0)
+  expires_at DateTime
+  used_at    DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, createdAt])
+}
+
 // -------------------------------------------------------------
 // ENTERPRISE SESSION & REFRESH TOKENS
 // -------------------------------------------------------------

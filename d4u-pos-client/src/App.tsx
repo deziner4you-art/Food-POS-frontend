@@ -31,6 +31,7 @@ import KitchenView from './kds/components/KitchenView'
 import type { Order, OrderStatus } from './kds/types'
 import { AlertCircle } from 'lucide-react'
 import { DeliveryGoogleMap } from './pos/DeliveryGoogleMap'
+import ForgotPasswordModal from './pages/ForgotPasswordModal'
 
 const KOTTimer = ({ kot }: { kot: any }) => {
   const [timeLeft, setTimeLeft] = useState<string>('');
@@ -77,6 +78,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
   const [errors, setErrors]     = useState({ phone: false, password: false, invalid: false, msg: '' });
   const [loading, setLoading]   = useState(false);
   const [showTerminalLogin, setShowTerminalLogin] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
   const [terminalPinInput, setTerminalPinInput] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -175,6 +177,10 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
             )}
           </div>
 
+          <div style={{ textAlign: 'right', marginTop: '-6px' }}>
+            <button type="button" onClick={() => setShowForgot(true)} style={{ background: 'none', border: 'none', color: '#888', fontSize: '0.78rem', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>Forgot password?</button>
+          </div>
+
           {/* Login Button */}
           <button
             type="submit"
@@ -202,6 +208,8 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
             Waiter Terminal Login
           </button>
         </form>
+
+        {showForgot && <ForgotPasswordModal backendUrl={BACKEND_URL} onClose={() => setShowForgot(false)} />}
 
         {/* Terminal Login Modal */}
         {showTerminalLogin && (

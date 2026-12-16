@@ -8,10 +8,10 @@ import {
   Headers,
   UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { Public, CurrentUser } from '../../../common/decorators';
 import { AuthService } from './auth.service';
-import { LoginDto, RefreshTokenDto, SelectWorkspaceDto } from './dto';
+import { LoginDto, RefreshTokenDto, SelectWorkspaceDto, ForgotPasswordDto, ResetPasswordDto } from './dto';
 
 @Controller('auth')
 export class AuthController {
@@ -28,6 +28,25 @@ export class AuthController {
     @Headers('x-device-id') deviceId?: string,
   ) {
     return this.authService.login(body.phone, body.pin, deviceId);
+  }
+
+  // ---------------------------------------------------------------
+  // FORGOT PASSWORD (email OTP) — Public, tightly rate limited
+  // ---------------------------------------------------------------
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 15 * 60 * 1000, limit: 5 } })
+  @Post('forgot-password')
+  async forgotPassword(@Body() body: ForgotPasswordDto) {
+    return this.authService.requestPasswordReset(body.identifier);
+  }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 15 * 60 * 1000, limit: 10 } })
+  @Post('reset-password')
+  async resetPassword(@Body() body: ResetPasswordDto) {
+    return this.authService.resetPasswordWithOtp(body.identifier, body.otp, body.new_pin);
   }
 
   // ---------------------------------------------------------------
