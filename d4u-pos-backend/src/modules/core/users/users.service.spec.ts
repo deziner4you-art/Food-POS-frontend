@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { AuthService } from '../auth/auth.service';
+import { MailService } from '../../../common/mail/mail.service';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
@@ -61,6 +62,7 @@ describe('UsersService & AuthService — Safe User Delete & Deactivation Lifecyc
         AuthService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: { signAsync: jest.fn().mockResolvedValue('token') } },
+        { provide: MailService, useValue: { send: jest.fn() } },
       ],
     }).compile();
 
