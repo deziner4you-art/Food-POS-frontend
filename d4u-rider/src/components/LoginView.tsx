@@ -100,7 +100,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="e.g. 03000000007"
+              placeholder="Phone number"
               className="w-full bg-slate-900/50 border border-slate-700 focus:border-[#fbbf24] rounded-2xl px-5 py-4 text-white placeholder-slate-600 outline-none transition-all font-medium text-lg shadow-inner"
               required
             />

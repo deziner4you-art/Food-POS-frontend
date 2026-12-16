@@ -153,7 +153,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
           <div style={{ position: 'relative' }}>
             <input
               type="text"
-              placeholder="Phone Number (e.g. 03000000001)"
+              placeholder="Phone Number"
               value={phone}
               onChange={e => { setPhone(e.target.value); setErrors(p => ({ ...p, phone: false, invalid: false })); }}
               style={{ width: '100%', padding: '12px 40px 12px 14px', border: `1px solid ${errors.phone ? '#ff4d4f' : '#ddd'}`, borderRadius: '8px', fontSize: '0.9rem', outline: 'none', color: '#333', boxSizing: 'border-box', background: errors.phone ? '#fff2f0' : 'white' }}
@@ -262,11 +262,6 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
           </div>
         )}
 
-        {/* Demo hint */}
-        <p style={{ marginTop: '18px', fontSize: '0.7rem', color: '#aaa', textAlign: 'center', lineHeight: '1.5' }}>
-          Demo: <strong>03000000001</strong> / <strong>1234</strong><br/>
-          Manager: <strong>03000000002</strong> / <strong>manager123</strong>
-        </p>
       </div>
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
@@ -5649,7 +5644,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             </div>
             <div style={{ padding: '20px', textAlign: 'center' }}>
               <p style={{ marginBottom: '20px', color: 'var(--text-muted)' }}>This KOT has already been printed. Please enter Manager PIN to authorize duplicate reprint.</p>
-              <input type="password" value={managerPassword} onChange={e => setManagerPassword(e.target.value)} placeholder="Enter PIN (Demo: 1234)" style={{ width: '100%', padding: '15px', fontSize: '1.5rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '20px', letterSpacing: '5px' }} autoFocus />
+              <input type="password" value={managerPassword} onChange={e => setManagerPassword(e.target.value)} placeholder="Enter PIN" style={{ width: '100%', padding: '15px', fontSize: '1.5rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '20px', letterSpacing: '5px' }} autoFocus />
               <button className="btn-action btn-order" onClick={() => {
                 if (managerPassword === '1234') {
                   triggerKotPrint(pendingDuplicateKot);

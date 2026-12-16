@@ -1068,13 +1068,6 @@ export default function StitchLanding({
                     </button>
                   </form>
                 </div>
-
-                {/* Helpful Tip */}
-                <div className="bg-slate-900/50 rounded-xl p-4 border border-slate-800/30">
-                  <p className="text-xs text-slate-400 leading-normal">
-                    💡 <span className="text-slate-200 font-bold">Quick Demo:</span> Enter any phone ending in <span className="text-brand-yellow font-bold font-mono">1</span> (e.g. +1 555-0001) to simulate an elite Diamond level account loaded with active balance!
-                  </p>
-                </div>
               </div>
 
               {/* Digital Card Preview Panel */}

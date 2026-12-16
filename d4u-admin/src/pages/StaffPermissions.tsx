@@ -462,7 +462,7 @@ export default function StaffPermissions() {
                   <label className="block text-xs font-bold text-slate-400 mb-2">Phone (Login ID) *</label>
                   <input type="text" value={phone} onChange={e => setPhone(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white outline-none focus:border-indigo-500"
-                    placeholder="e.g. 03000000001" />
+                    placeholder="Phone number" />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-400 mb-2">Email Address</label>
