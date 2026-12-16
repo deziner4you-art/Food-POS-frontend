@@ -13,6 +13,7 @@ describe('AuthService — forgot password (email OTP)', () => {
       user: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
       passwordResetOtp: {
         findFirst: jest.fn(),
+        findMany: jest.fn(),
         updateMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
@@ -57,9 +58,10 @@ describe('AuthService — forgot password (email OTP)', () => {
 
   it('resets the password with a correct code, revokes sessions', async () => {
     prisma.user.findUnique.mockResolvedValue(user);
-    prisma.passwordResetOtp.findFirst.mockResolvedValue({
-      id: 1, attempts: 0, expires_at: new Date(Date.now() + 60000), otp_hash: await bcrypt.hash('123456', 4),
-    });
+    prisma.passwordResetOtp.findMany.mockResolvedValue([
+      { id: 2, attempts: 0, expires_at: new Date(Date.now() + 60000), otp_hash: await bcrypt.hash('999999', 4) },
+      { id: 1, attempts: 0, expires_at: new Date(Date.now() + 60000), otp_hash: await bcrypt.hash('123456', 4) },
+    ]);
     const res = await service.resetPasswordWithOtp('0300', '123456', 'newpass1');
     expect(res.success).toBe(true);
     expect(prisma.$transaction).toHaveBeenCalled();
@@ -68,19 +70,16 @@ describe('AuthService — forgot password (email OTP)', () => {
 
   it('rejects a wrong code and counts the attempt', async () => {
     prisma.user.findUnique.mockResolvedValue(user);
-    prisma.passwordResetOtp.findFirst.mockResolvedValue({
-      id: 1, attempts: 0, expires_at: new Date(Date.now() + 60000), otp_hash: await bcrypt.hash('123456', 4),
-    });
+    prisma.passwordResetOtp.findMany.mockResolvedValue([
+      { id: 1, attempts: 0, expires_at: new Date(Date.now() + 60000), otp_hash: await bcrypt.hash('123456', 4) },
+    ]);
     await expect(service.resetPasswordWithOtp('0300', '000000', 'newpass1')).rejects.toBeInstanceOf(BadRequestException);
-    expect(prisma.passwordResetOtp.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { attempts: { increment: 1 } } });
+    expect(prisma.passwordResetOtp.updateMany).toHaveBeenCalledWith({ where: { id: { in: [1] } }, data: { attempts: { increment: 1 } } });
   });
 
-  it('rejects expired codes and locked-out (5 attempts) codes', async () => {
+  it('rejects when no live code exists (expired / locked / used)', async () => {
     prisma.user.findUnique.mockResolvedValue(user);
-    const hash = await bcrypt.hash('123456', 4);
-    prisma.passwordResetOtp.findFirst.mockResolvedValueOnce({ id: 1, attempts: 0, expires_at: new Date(Date.now() - 1), otp_hash: hash });
-    await expect(service.resetPasswordWithOtp('0300', '123456', 'newpass1')).rejects.toBeInstanceOf(BadRequestException);
-    prisma.passwordResetOtp.findFirst.mockResolvedValueOnce({ id: 1, attempts: 5, expires_at: new Date(Date.now() + 60000), otp_hash: hash });
+    prisma.passwordResetOtp.findMany.mockResolvedValue([]);
     await expect(service.resetPasswordWithOtp('0300', '123456', 'newpass1')).rejects.toBeInstanceOf(BadRequestException);
   });
 });

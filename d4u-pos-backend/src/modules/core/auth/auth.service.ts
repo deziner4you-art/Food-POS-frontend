@@ -326,11 +326,9 @@ export class AuthService {
     const otp = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const otp_hash = await bcrypt.hash(otp, 10);
 
-    // Invalidate older unused codes, then store the new one.
-    await this.prisma.passwordResetOtp.updateMany({
-      where: { user_id: user.id, used_at: null },
-      data: { used_at: new Date() },
-    });
+    // Older unexpired codes stay valid (a user who taps "resend" and then types
+    // the code from the earlier email must not be rejected). Safe: requests are
+    // throttled + 60s cooldown, and each code has its own 5-attempt limit.
     await this.prisma.passwordResetOtp.create({
       data: {
         user_id: user.id,
@@ -354,18 +352,28 @@ export class AuthService {
     const user = await this.findUserForReset(identifier);
     if (!user || user.status !== 'ACTIVE') throw invalid;
 
-    const record = await this.prisma.passwordResetOtp.findFirst({
-      where: { user_id: user.id, used_at: null },
+    const live = await this.prisma.passwordResetOtp.findMany({
+      where: {
+        user_id: user.id,
+        used_at: null,
+        expires_at: { gt: new Date() },
+        attempts: { lt: AuthService.OTP_MAX_ATTEMPTS },
+      },
       orderBy: { createdAt: 'desc' },
+      take: 5,
     });
-    if (!record || record.expires_at < new Date() || record.attempts >= AuthService.OTP_MAX_ATTEMPTS) {
-      throw invalid;
-    }
+    if (live.length === 0) throw invalid;
 
-    const ok = await bcrypt.compare(otp, record.otp_hash);
-    if (!ok) {
-      await this.prisma.passwordResetOtp.update({
-        where: { id: record.id },
+    let record: (typeof live)[0] | null = null;
+    for (const r of live) {
+      if (await bcrypt.compare(otp, r.otp_hash)) {
+        record = r;
+        break;
+      }
+    }
+    if (!record) {
+      await this.prisma.passwordResetOtp.updateMany({
+        where: { id: { in: live.map((r) => r.id) } },
         data: { attempts: { increment: 1 } },
       });
       throw invalid;
@@ -374,7 +382,7 @@ export class AuthService {
     const hashedPin = await bcrypt.hash(newPin, 10);
     const now = new Date();
     await this.prisma.$transaction([
-      this.prisma.passwordResetOtp.update({ where: { id: record.id }, data: { used_at: now } }),
+      this.prisma.passwordResetOtp.updateMany({ where: { user_id: user.id, used_at: null }, data: { used_at: now } }),
       this.prisma.user.update({
         where: { id: user.id },
         data: {
