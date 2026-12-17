@@ -171,7 +171,10 @@ export class UsersService {
     // Neither promote someone into a privileged role, nor let a lower-tier
     // caller modify an account that already holds one.
     const callerScope = await resolveCallerScope(this.prisma, caller);
-    if (!callerScope.isSuperAdmin) {
+    const isSelfNoRoleChange =
+      Number(caller?.sub) === id &&
+      (data.role_id === undefined || data.role_id === user.role_id);
+    if (!callerScope.isSuperAdmin && !isSelfNoRoleChange) {
       const current = await this.prisma.role.findUnique({ where: { id: user.role_id }, select: { name: true } });
       if (current) assertRoleAssignableBy(current.name, callerScope);
       if (data.role_id !== undefined) await this.assertCallerMayAssignRole(caller, data.role_id);

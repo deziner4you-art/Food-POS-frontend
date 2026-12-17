@@ -29,14 +29,18 @@ export async function resolveCallerScope(
 
   const dbUser = await prisma.user.findUnique({
     where: { id: userId },
-    select: { brand_id: true, role: { select: { name: true } } },
+    select: { brand_id: true, store_id: true, role: { select: { name: true } } },
   });
   const roleName = dbUser?.role?.name ?? null;
-  return {
-    roleName,
-    isSuperAdmin: roleName === 'Super Admin',
-    brandId: positiveInt(jwtUser?.active_brand_id) ?? positiveInt(dbUser?.brand_id),
-  };
+  let brandId = positiveInt(jwtUser?.active_brand_id) ?? positiveInt(dbUser?.brand_id);
+  // brand_id is nullable on User; fall back to the brand of the user's store
+  // so branch-level users are not locked out by the new scoping.
+  const storeId = positiveInt(jwtUser?.active_store_id) ?? positiveInt(dbUser?.store_id);
+  if (!brandId && storeId) {
+    const store = await prisma.store.findUnique({ where: { id: storeId }, select: { brand_id: true } });
+    brandId = positiveInt(store?.brand_id);
+  }
+  return { roleName, isSuperAdmin: roleName === 'Super Admin', brandId };
 }
 
 /**
