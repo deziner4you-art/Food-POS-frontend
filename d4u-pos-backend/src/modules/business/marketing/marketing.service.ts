@@ -5,6 +5,8 @@ import { AppGateway } from '../../../app.gateway';
 import { PricingService } from '../pos-orders/pricing.service';
 import { SubscriptionService } from '../../core/subscription/subscription.service';
 import { CampaignResolverService, MarketingChannel, CAMPAIGN_INCLUDE } from '../pos-orders/campaign-resolver.service';
+import { assertTenantBrandAccess, assertTenantStoreAccess } from '../../../common/utils/tenant.util';
+import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 
 const BOGO_VALID_REWARD_TYPES = ['FREE', 'PERCENTAGE'];
 
@@ -13,6 +15,8 @@ export interface AuditMeta {
   ip?: string;
   device?: string;
   role?: string;
+  /** Decoded JWT of the caller; when present, tenant ownership is enforced. */
+  user?: any;
 }
 
 @Injectable()
@@ -25,8 +29,24 @@ export class MarketingService {
     private campaignResolver: CampaignResolverService,
   ) {}
 
+  /**
+   * Tenant ownership guard for every id-addressed campaign action. The
+   * permission guard only proves the caller may "update campaigns" in
+   * general, not that THIS campaign belongs to their brand.
+   */
+  private async assertCampaignAccess(id: number, meta: AuditMeta = {}) {
+    if (!meta.user) return; // internal (cron/import) call path
+    const campaign = await this.prisma.marketingCampaign.findUnique({
+      where: { id },
+      select: { brand_id: true },
+    });
+    if (!campaign) throw new BadRequestException('Campaign not found');
+    await assertTenantBrandAccess(this.prisma, meta.user, campaign.brand_id);
+  }
+
   /** Reused by /marketing/active-promotions — single source of truth lives in PricingService. */
-  async getActivePromotions(store_id: number, product_ids: number[]) {
+  async getActivePromotions(store_id: number, product_ids: number[], user?: any) {
+    if (user) await assertTenantStoreAccess(this.prisma, user, store_id);
     return this.pricing.hasActivePromotion(store_id, product_ids);
   }
 
@@ -383,6 +403,15 @@ export class MarketingService {
     if (!brandId) {
       throw new BadRequestException('brand_id is required (select at least one branch, or specify a brand) to create a campaign.');
     }
+    // Never trust a client-supplied brand_id: the caller must own it, and every
+    // targeted store must belong to that same brand.
+    if (meta.user) await assertTenantBrandAccess(this.prisma, meta.user, brandId);
+    if (normalizedStoreIds.length > 0) {
+      const owned = await this.prisma.store.count({ where: { id: { in: normalizedStoreIds }, brand_id: brandId } });
+      if (owned !== new Set(normalizedStoreIds).size) {
+        throw new ForbiddenException('One or more target stores do not belong to this brand.');
+      }
+    }
 
     const warnings = await this.checkConflicts(body);
     const requireApproval = body.require_approval === true || body.require_approval === 'true';
@@ -508,6 +537,7 @@ export class MarketingService {
   }
 
   async updateCampaign(id: number, data: any, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const {
       id: _,
       createdAt,
@@ -625,6 +655,7 @@ export class MarketingService {
 
   /** MARKETING-003 §12 — campaigns are never hard-deleted. This archives (soft-delete). */
   async deleteCampaign(id: number, meta: AuditMeta = {}, reason?: string) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.findUnique({
       where: { id },
       include: { target_stores: true },
@@ -648,6 +679,7 @@ export class MarketingService {
   }
 
   async restoreCampaign(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const restored = await this.prisma.marketingCampaign.update({
       where: { id },
       data: { deleted_at: null, deleted_by: null, archived_reason: null, is_active: true, status: 'PAUSED' },
@@ -659,6 +691,7 @@ export class MarketingService {
   }
 
   async pauseCampaign(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.update({ where: { id }, data: { status: 'PAUSED' }, include: { target_stores: true } });
     await this.writeAudit(id, 'PAUSED', meta);
     await this.broadcastCampaignUpdate(campaign);
@@ -666,6 +699,7 @@ export class MarketingService {
   }
 
   async resumeCampaign(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.update({ where: { id }, data: { status: 'RUNNING' }, include: { target_stores: true } });
     await this.writeAudit(id, 'RESUMED', meta);
     await this.broadcastCampaignUpdate(campaign);
@@ -676,6 +710,7 @@ export class MarketingService {
   // APPROVED, so existing campaigns/behavior are unaffected unless a caller
   // explicitly opts into require_approval at creation time).
   async submitForApproval(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.update({
       where: { id },
       data: { approval_status: 'PENDING_APPROVAL', submitted_by: meta.userId ?? null },
@@ -687,6 +722,7 @@ export class MarketingService {
   }
 
   async approveCampaign(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.update({
       where: { id },
       data: { approval_status: 'APPROVED', approved_by: meta.userId ?? null, approved_at: new Date(), rejection_reason: null },
@@ -698,6 +734,7 @@ export class MarketingService {
   }
 
   async rejectCampaign(id: number, meta: AuditMeta = {}, reason?: string) {
+    await this.assertCampaignAccess(id, meta);
     const campaign = await this.prisma.marketingCampaign.update({
       where: { id },
       data: { approval_status: 'REJECTED', rejection_reason: reason ?? null },
@@ -709,7 +746,8 @@ export class MarketingService {
   }
 
   // MARKETING-003 §10/§11 — Campaign History + Versioning/Rollback
-  async getCampaignHistory(id: number) {
+  async getCampaignHistory(id: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const [logs, versions] = await Promise.all([
       this.prisma.campaignAuditLog.findMany({ where: { campaign_id: id }, orderBy: { createdAt: 'desc' } }),
       this.prisma.campaignVersion.findMany({ where: { campaign_id: id }, orderBy: { version: 'desc' } }),
@@ -718,6 +756,7 @@ export class MarketingService {
   }
 
   async rollbackCampaign(id: number, version: number, meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const snap = await this.prisma.campaignVersion.findFirst({ where: { campaign_id: id, version } });
     if (!snap) throw new BadRequestException(`Version ${version} not found for campaign #${id}`);
     const current = await this.prisma.marketingCampaign.findUnique({ where: { id } });
@@ -740,6 +779,7 @@ export class MarketingService {
 
   // MARKETING-003 §16 — Multi-Branch Cloning (gated by package entitlement per target store)
   async cloneCampaign(id: number, targetStoreIds: number[] | 'ALL', meta: AuditMeta = {}) {
+    await this.assertCampaignAccess(id, meta);
     const source = await this.prisma.marketingCampaign.findUnique({
       where: { id },
       include: { target_categories: true, target_products: true, bundle_products: true },
@@ -873,13 +913,20 @@ export class MarketingService {
   }
 
   // 5. Create Scheduled Discount
-  async createScheduledDiscount(body: any) {
-    if (!body.brand_id) {
+  async createScheduledDiscount(body: any, user?: any) {
+    let brandId = body.brand_id ? Number(body.brand_id) : undefined;
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      // A non-Super-Admin can only ever create for their own brand.
+      if (!scope.isSuperAdmin) brandId = scope.brandId ?? undefined;
+      else if (brandId) await assertTenantBrandAccess(this.prisma, user, brandId);
+    }
+    if (!brandId) {
       throw new BadRequestException('brand_id is required to create a scheduled discount.');
     }
     return this.prisma.scheduledDiscount.create({
       data: {
-        brand_id: body.brand_id,
+        brand_id: brandId,
         title: body.title,
         discount_pct: Number(body.discount_pct),
         image_url: body.image_url || null,
@@ -893,15 +940,32 @@ export class MarketingService {
   }
 
   // 6. Get Scheduled Discounts
-  async getScheduledDiscounts() {
+  async getScheduledDiscounts(user?: any) {
+    const where: any = { is_active: true };
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      if (!scope.isSuperAdmin) {
+        if (!scope.brandId) return [];
+        where.brand_id = scope.brandId;
+      }
+    }
     return this.prisma.scheduledDiscount.findMany({
-      where: { is_active: true },
+      where,
       orderBy: { start_date: 'asc' },
     });
   }
 
-  async updateScheduledDiscount(id: number, data: any) {
-    const { id: _, createdAt, updatedAt, ...updateData } = data;
+  private async assertScheduledDiscountAccess(id: number, user?: any) {
+    if (!user) return;
+    const row = await this.prisma.scheduledDiscount.findUnique({ where: { id }, select: { brand_id: true } });
+    if (!row) throw new BadRequestException('Scheduled discount not found');
+    await assertTenantBrandAccess(this.prisma, user, row.brand_id);
+  }
+
+  async updateScheduledDiscount(id: number, data: any, user?: any) {
+    await this.assertScheduledDiscountAccess(id, user);
+    // brand_id is never re-assignable through an update.
+    const { id: _, createdAt, updatedAt, brand_id: _brand, ...updateData } = data;
 
     if (updateData.start_date) updateData.start_date = new Date(updateData.start_date);
     if (updateData.end_date) updateData.end_date = new Date(updateData.end_date);
@@ -913,7 +977,8 @@ export class MarketingService {
     });
   }
 
-  async deleteScheduledDiscount(id: number) {
+  async deleteScheduledDiscount(id: number, user?: any) {
+    await this.assertScheduledDiscountAccess(id, user);
     return this.prisma.scheduledDiscount.delete({
       where: { id },
     });
@@ -1099,11 +1164,23 @@ export class MarketingService {
     }
   }
 
-  async getKPIs(params: { preset?: string; from?: string; to?: string } = {}) {
+  async getKPIs(params: { preset?: string; from?: string; to?: string } = {}, user?: any) {
     const { start, end } = MarketingService.resolveDateRange(params.preset, params.from, params.to);
 
+    // Tenant scope: a non-Super-Admin only ever aggregates their own brand.
+    // (These were global sums across every brand before.)
+    let brandId: number | undefined;
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      if (!scope.isSuperAdmin) {
+        if (!scope.brandId) throw new ForbiddenException('Unable to resolve your brand.');
+        brandId = scope.brandId;
+      }
+    }
+    const orderBrand: any = brandId ? { store: { brand_id: brandId } } : {};
+
     const analytics = await this.prisma.campaignAnalytics.findMany({
-      where: { date: { gte: start, lte: end } },
+      where: { date: { gte: start, lte: end }, ...(brandId ? { campaign: { brand_id: brandId } } : {}) },
     });
     let totalViews = 0;
     let totalImpressions = 0;
@@ -1123,6 +1200,7 @@ export class MarketingService {
         createdAt: { gte: start, lte: end },
         status: { not: 'VOIDED' },
         promotion_id: { not: null },
+        ...orderBrand,
       },
       include: {
         items: { include: { product: { include: { categories: true } } } },
@@ -1187,17 +1265,17 @@ export class MarketingService {
       }
     }
 
-    const activeCampaigns = await this.prisma.marketingCampaign.count({ where: { status: 'RUNNING', deleted_at: null } });
+    const activeCampaigns = await this.prisma.marketingCampaign.count({ where: { status: 'RUNNING', deleted_at: null, ...(brandId ? { brand_id: brandId } : {}) } });
 
     // MARKETING-003 §18 — dashboard additions: needs the full (non-promoted)
     // order population in the same window to compute redemption% and revenue lift.
     const [allOrdersAgg, nonPromoAgg] = await Promise.all([
       this.prisma.order.aggregate({
-        where: { createdAt: { gte: start, lte: end }, status: { not: 'VOIDED' } },
+        where: { createdAt: { gte: start, lte: end }, status: { not: 'VOIDED' }, ...orderBrand },
         _count: { _all: true },
       }),
       this.prisma.order.aggregate({
-        where: { createdAt: { gte: start, lte: end }, status: { not: 'VOIDED' }, promotion_id: null },
+        where: { createdAt: { gte: start, lte: end }, status: { not: 'VOIDED' }, promotion_id: null, ...orderBrand },
         _avg: { total_amount: true },
       }),
     ]);

@@ -77,6 +77,9 @@ export class PosOrdersController {
     @Body() body: CreatePosOrderDto
   ) {
     assertOwnStore(user, body.store_id);
+    // The order's author is always the authenticated user, never a
+    // client-supplied id (audit trail / cashier reports can't be spoofed).
+    if (user?.sub) body.created_by = Number(user.sub);
     console.log(
       `[POST] New POS Order ΓÇö Store: ${body.store_id} | Items: ${body.items?.length}`,
     );

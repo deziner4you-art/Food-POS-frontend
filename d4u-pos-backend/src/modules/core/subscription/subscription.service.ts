@@ -1,9 +1,11 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { CreatePackageDto, OnboardClientDto } from './dto';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 import { ModuleKey, getMissingDependencies, normalizeModuleKey } from '../../../common/entitlements/module-registry';
 import * as bcrypt from 'bcryptjs';
+import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
+import { assertTenantBrandAccess } from '../../../common/utils/tenant.util';
 
 const DEFAULT_PRICING = [
   ['VENDORS', 'Vendor Management'],
@@ -277,6 +279,19 @@ export class SubscriptionService {
   // -------------------------------------------------------------
   // ONBOARDING
   // -------------------------------------------------------------
+  /** Platform operations (onboarding, billing, suspension) are Super Admin only. */
+  async assertSuperAdmin(user: any) {
+    const scope = await resolveCallerScope(this.prisma, user);
+    if (!scope.isSuperAdmin) {
+      throw new ForbiddenException('Only a Super Admin can perform this action.');
+    }
+  }
+
+  /** A tenant may read only its own subscription. */
+  async assertBrandAccess(user: any, brand_id: number) {
+    await assertTenantBrandAccess(this.prisma, user, brand_id);
+  }
+
   async onboardClient(data: OnboardClientDto) {
     try {
       if (data.admin_user?.phone) {

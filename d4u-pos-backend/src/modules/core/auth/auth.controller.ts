@@ -9,7 +9,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
-import { Public, CurrentUser } from '../../../common/decorators';
+import { Public, CurrentUser, RequirePermissions } from '../../../common/decorators';
+import { assertOwnStore } from '../../../common/utils/tenant.util';
 import { AuthService } from './auth.service';
 import { LoginDto, RefreshTokenDto, SelectWorkspaceDto, ForgotPasswordDto, ResetPasswordDto } from './dto';
 
@@ -90,22 +91,29 @@ export class AuthController {
   // ---------------------------------------------------------------
   // REVOKE ALL SESSIONS — Admin force-logout a user
   // ---------------------------------------------------------------
+  @RequirePermissions('auth.users.update')
   @Post('revoke-sessions/:userId')
   async revokeSessions(
     @Param('userId', ParseIntPipe) userId: number,
+    @CurrentUser() user: any,
   ) {
-    return this.authService.revokeAllSessions(userId);
+    return this.authService.revokeSessionsAs(user, userId);
   }
 
   // ---------------------------------------------------------------
   // OFFLINE CREDENTIALS — Local POS sync (backward compatible)
   // NOTE: @RequirePermissions guard deferred to EWO-I002 (PermissionsGuard sprint)
   // ---------------------------------------------------------------
-  @Public()
+  // No longer public: it returned every store user's phone + PIN hash to
+  // anyone (4-digit PINs fall to offline brute force in seconds). No frontend
+  // calls it. Now requires a session for that same store.
+  @RequirePermissions('auth.users.read')
   @Get('offline-credentials/:store_id')
   async getOfflineCredentials(
     @Param('store_id', ParseIntPipe) storeId: number,
+    @CurrentUser() user: any,
   ) {
+    assertOwnStore(user, storeId);
     return this.authService.getOfflineCredentials(storeId);
   }
 }

@@ -74,29 +74,37 @@ export class SubscriptionController {
     return this.entitlementService.resolveForAuthenticatedUser(user, storeId);
   }
 
-  // ONBOARDING
-  @Public()
+  // ONBOARDING -- creates brands/stores/subscriptions/users, so it is a
+  // platform operation: authenticated Super Admin only (was @Public, which let
+  // anyone create a free ACTIVE tenant or add stores to an existing brand).
   @Post('onboarding')
-  onboardClient(@Body() body: OnboardClientDto) {
+  async onboardClient(@Body() body: OnboardClientDto, @CurrentUser() user: any) {
+    await this.subscriptionService.assertSuperAdmin(user);
     return this.subscriptionService.onboardClient(body);
   }
 
-  // SUBSCRIPTION INFO
+  // SUBSCRIPTION INFO -- own brand only
   @Get(':brand_id')
-  getSubscription(@Param('brand_id') brand_id: string) {
+  async getSubscription(@Param('brand_id') brand_id: string, @CurrentUser() user: any) {
+    await this.subscriptionService.assertBrandAccess(user, +brand_id);
     return this.subscriptionService.getSubscription(+brand_id);
   }
 
+  // Recording a payment / suspending a tenant is a platform billing action:
+  // Super Admin only. (Previously any logged-in user, even a cashier, could
+  // suspend or "renew" any brand's subscription.)
   @Post(':id/renew')
-  renewSubscription(@Param('id') id: string, @Body() body: any, @Req() req: any) {
+  async renewSubscription(@Param('id') id: string, @Body() body: any, @Req() req: any) {
+    await this.subscriptionService.assertSuperAdmin(req.user);
     return this.subscriptionService.renewSubscription(+id, {
       ...body,
-      recorded_by: req.user?.sub || 1 // fallback to 1 for super admin
+      recorded_by: req.user?.sub,
     });
   }
 
   @Patch(':id/suspend')
-  suspendSubscription(@Param('id') id: string, @Body() body: { reason: string }) {
+  async suspendSubscription(@Param('id') id: string, @Body() body: { reason: string }, @CurrentUser() user: any) {
+    await this.subscriptionService.assertSuperAdmin(user);
     return this.subscriptionService.suspendSubscription(+id, body);
   }
 }

@@ -11,6 +11,8 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 
+import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -417,6 +419,20 @@ export class AuthService {
   // ---------------------------------------------------------------
   // REVOKE ALL SESSIONS (Admin forced logout)
   // ---------------------------------------------------------------
+  /** Force-logout: allowed for yourself, a Super Admin, or an owner/admin of the target's brand. */
+  async revokeSessionsAs(caller: any, userId: number) {
+    if (Number(caller?.sub) !== userId) {
+      const scope = await resolveCallerScope(this.prisma, caller);
+      if (!scope.isSuperAdmin) {
+        const target = await this.prisma.user.findUnique({ where: { id: userId }, select: { brand_id: true } });
+        if (!target || !scope.brandId || target.brand_id !== scope.brandId) {
+          throw new ForbiddenException('You cannot revoke sessions for this user.');
+        }
+      }
+    }
+    return this.revokeAllSessions(userId);
+  }
+
   async revokeAllSessions(userId: number) {
     await this.prisma.refreshToken.updateMany({
       where: { user_id: userId },

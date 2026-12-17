@@ -6,6 +6,10 @@ import {
   IsArray,
   ValidateNested,
   IsNotEmpty,
+  IsInt,
+  Min,
+  Max,
+  ArrayMinSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -22,12 +26,16 @@ export class PosOrderItemDto {
   @IsOptional()
   variant_id?: number;
 
-  @IsNumber()
-  @IsNotEmpty()
+  // Integer 1..1000: zero/negative/fractional quantities would produce a
+  // zero or negative subtotal (a free or "refund" order).
+  @IsInt()
+  @Min(1)
+  @Max(1000)
   quantity: number;
 
+  // A negative line price lowers the subtotal below the real value.
   @IsNumber()
-  @IsNotEmpty()
+  @Min(0)
   price: number;
 
   @IsString()
@@ -59,6 +67,7 @@ export class CreatePosOrderDto {
   redeem_points?: number;
 
   @IsArray()
+  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => PosOrderItemDto)
   items: PosOrderItemDto[];

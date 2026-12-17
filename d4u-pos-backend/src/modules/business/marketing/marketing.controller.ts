@@ -32,6 +32,7 @@ function buildMeta(user: any, req: any): AuditMeta {
     ip: req?.ip,
     device: req?.headers?.['user-agent'],
     role: user?.role,
+    user,
   };
 }
 
@@ -134,8 +135,8 @@ export class MarketingController {
 
   @RequirePermissions('crm.view')
   @Get('campaign/:id/history')
-  getCampaignHistory(@Param('id') id: string) {
-    return this.marketingService.getCampaignHistory(parseInt(id, 10));
+  getCampaignHistory(@Param('id') id: string, @CurrentUser() user: any, @Req() req: any) {
+    return this.marketingService.getCampaignHistory(parseInt(id, 10), buildMeta(user, req));
   }
 
   @RequirePermissions('crm.update')
@@ -276,8 +277,9 @@ export class MarketingController {
     @Query('preset') preset?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @CurrentUser() user?: any,
   ) {
-    return this.marketingService.getKPIs({ preset, from, to });
+    return this.marketingService.getKPIs({ preset, from, to }, user);
   }
 
   // Single source of truth for "does this product already have an active
@@ -288,12 +290,13 @@ export class MarketingController {
   getActivePromotions(
     @Query('store_id') store_id: string,
     @Query('product_ids') productIds: string,
+    @CurrentUser() user?: any,
   ) {
     const ids = (productIds || '')
       .split(',')
       .map((id) => parseInt(id, 10))
       .filter((id) => !isNaN(id));
-    return this.marketingService.getActivePromotions(Number(store_id), ids);
+    return this.marketingService.getActivePromotions(Number(store_id), ids, user);
   }
 
   // SCHEDULED DISCOUNTS
@@ -316,15 +319,16 @@ export class MarketingController {
   createScheduledDiscount(
     @UploadedFile() file: any,
     @Body() body: ScheduleDiscountDto,
+    @CurrentUser() user?: any,
   ) {
     if (file) body.image_url = `/uploads/${file.filename}`;
-    return this.marketingService.createScheduledDiscount(body);
+    return this.marketingService.createScheduledDiscount(body, user);
   }
 
   @RequirePermissions('crm.view')
   @Get('schedule')
-  getScheduledDiscounts() {
-    return this.marketingService.getScheduledDiscounts();
+  getScheduledDiscounts(@CurrentUser() user?: any) {
+    return this.marketingService.getScheduledDiscounts(user);
   }
 
   @RequirePermissions('crm.update')
@@ -347,14 +351,15 @@ export class MarketingController {
     @Param('id') id: string,
     @UploadedFile() file: any,
     @Body() body: UpdateScheduledDiscountDto,
+    @CurrentUser() user?: any,
   ) {
     if (file) body.image_url = `/uploads/${file.filename}`;
-    return this.marketingService.updateScheduledDiscount(parseInt(id), body);
+    return this.marketingService.updateScheduledDiscount(parseInt(id), body, user);
   }
 
   @RequirePermissions('crm.delete')
   @Delete('schedule/:id')
-  deleteScheduledDiscount(@Param('id') id: string) {
-    return this.marketingService.deleteScheduledDiscount(parseInt(id));
+  deleteScheduledDiscount(@Param('id') id: string, @CurrentUser() user?: any) {
+    return this.marketingService.deleteScheduledDiscount(parseInt(id), user);
   }
 }

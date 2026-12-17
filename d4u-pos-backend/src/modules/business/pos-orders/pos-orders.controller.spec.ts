@@ -123,7 +123,14 @@ describe('PosOrdersController', () => {
 
     it('7. create own-store -> allowed', () => {
       controller.createOrder(MANAGER, { store_id: 67, items: [] } as any);
-      expect(service.createOrder).toHaveBeenCalledWith({ store_id: 67, items: [] });
+      // created_by is always overwritten with the authenticated user's id.
+      expect(service.createOrder).toHaveBeenCalledWith({ store_id: 67, items: [], created_by: MANAGER.sub });
+    });
+
+    it('7b. client-supplied created_by is ignored (cannot impersonate another cashier)', () => {
+      const body: any = { store_id: 67, items: [], created_by: 9999 };
+      controller.createOrder(MANAGER, body);
+      expect(service.createOrder).toHaveBeenCalledWith(expect.objectContaining({ created_by: MANAGER.sub }));
     });
 
     it('8. create cross-store -> rejected, service never called', () => {

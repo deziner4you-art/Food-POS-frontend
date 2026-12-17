@@ -93,6 +93,19 @@ export class PosOrdersService {
     loyalty_blocked?: boolean;
     rejected_promotions?: { type: string; reason: string }[];
   }) {
+    // A customer (and their loyalty balance) must belong to the same brand
+    // as the store taking the order -- otherwise points of another tenant's
+    // customer could be redeemed here.
+    if (body.customer_id) {
+      const [store, customer] = await Promise.all([
+        this.prisma.store.findUnique({ where: { id: body.store_id }, select: { brand_id: true } }),
+        this.prisma.customer.findUnique({ where: { id: body.customer_id }, select: { brand_id: true } }),
+      ]);
+      if (!store || !customer || store.brand_id !== customer.brand_id) {
+        throw new ForbiddenException('Customer does not belong to this brand.');
+      }
+    }
+
     // Active Business Day تلاش کریں
     const openDay = await this.prisma.businessDay.findFirst({
       where: { store_id: body.store_id, status: 'OPEN' },
