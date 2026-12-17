@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import {
   resolveCallerScope,
@@ -16,26 +17,46 @@ import * as bcrypt from 'bcryptjs';
 export class UsersService {
   constructor(private prisma: PrismaService) {}
 
-  async getAllUsers() {
-    return this.prisma.user.findMany({
+  /** Never ship credential material to the browser (PIN hash, TOTP secret, recovery hashes). */
+  private static readonly SECRET_FIELDS = ['hashedPin', 'totp_secret', 'totp_recovery_hashes', 'totp_last_step'] as const;
+  private stripSecrets<T extends Record<string, any>>(u: T): Omit<T, 'hashedPin' | 'totp_secret' | 'totp_recovery_hashes' | 'totp_last_step'> {
+    const copy: any = { ...u };
+    for (const f of UsersService.SECRET_FIELDS) delete copy[f];
+    return copy;
+  }
+
+  /**
+   * Tenant-scoped listing. Super Admin may list everything (optionally filtered);
+   * anyone else only ever sees users of their own brand, and a store/brand filter
+   * naming another tenant is refused instead of silently honoured.
+   */
+  async listUsers(caller: any, filter: { store_id?: number; brand_id?: number }) {
+    const scope = await resolveCallerScope(this.prisma, caller);
+    const where: any = {};
+    if (!scope.isSuperAdmin) {
+      if (!scope.brandId) return [];
+      if (filter.brand_id && filter.brand_id !== scope.brandId) {
+        throw new ForbiddenException(`Access to brand #${filter.brand_id} denied.`);
+      }
+      if (filter.store_id) {
+        const store = await this.prisma.store.findUnique({ where: { id: filter.store_id }, select: { brand_id: true } });
+        if (!store || store.brand_id !== scope.brandId) {
+          throw new ForbiddenException(`Access to store #${filter.store_id} denied.`);
+        }
+      }
+      // Users may have a null brand_id; count them via their store's brand too.
+      where.OR = [{ brand_id: scope.brandId }, { store: { brand_id: scope.brandId } }];
+    } else if (filter.brand_id) {
+      where.brand_id = filter.brand_id;
+    }
+    if (filter.store_id) where.store_id = filter.store_id;
+
+    const users = await this.prisma.user.findMany({
+      where,
       include: { role: true, store: true },
       orderBy: { id: 'asc' },
     });
-  }
-
-  async getUsersByStore(store_id: number) {
-    return this.prisma.user.findMany({
-      where: { store_id },
-      include: { role: true, store: true },
-    });
-  }
-
-  async getUsersByBrand(brand_id: number) {
-    return this.prisma.user.findMany({
-      where: { brand_id },
-      include: { role: true, store: true },
-      orderBy: { id: 'asc' },
-    });
+    return users.map((u) => this.stripSecrets(u));
   }
 
   // Only roles the caller is allowed to hand out (privilege-escalation guard).
@@ -130,7 +151,7 @@ export class UsersService {
         notes: data.notes || null,
       },
       include: { role: true, store: true },
-    });
+    }).then((u) => this.stripSecrets(u));
   }
 
   async updateUser(
@@ -203,7 +224,7 @@ export class UsersService {
       where: { id },
       data: updateData,
       include: { role: true, store: true },
-    });
+    }).then((u) => this.stripSecrets(u));
   }
 
   async deleteUser(id: number) {
@@ -246,7 +267,7 @@ export class UsersService {
       where: { id },
       data: { status: 'SUSPENDED' },
       include: { role: true, store: true },
-    });
+    }).then((u) => this.stripSecrets(u));
   }
 
   async reactivateUser(id: number) {
@@ -257,6 +278,6 @@ export class UsersService {
       where: { id },
       data: { status: 'ACTIVE' },
       include: { role: true, store: true },
-    });
+    }).then((u) => this.stripSecrets(u));
   }
 }

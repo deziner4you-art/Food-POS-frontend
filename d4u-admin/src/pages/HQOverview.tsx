@@ -79,13 +79,24 @@ export default function HQOverview() {
     }
   };
 
-  const handleRecycleBinAccess = () => {
-    if (recyclePin === 'MASTER_2026') {
-      setMasterKey(recyclePin);
-      setRecyclePin('');
-      navigate('/recycle-bin');
-    } else {
-      setRecycleError('Invalid Master PIN');
+  const handleRecycleBinAccess = async () => {
+    setRecycleError('');
+    try {
+      // The master key is verified by the server; it is never compared in the browser.
+      const res = await apiFetch('/stores/recycle-bin/verify-key', {
+        method: 'POST',
+        headers: { 'x-master-key': recyclePin },
+      });
+      if (res.ok) {
+        setMasterKey(recyclePin);
+        setRecyclePin('');
+        navigate('/recycle-bin');
+        return;
+      }
+      const d = await res.json().catch(() => ({}));
+      setRecycleError(res.status === 503 ? (d?.message || 'Master key is not configured on the server.') : 'Invalid Master PIN');
+    } catch {
+      setRecycleError('Could not verify the Master PIN. Try again.');
     }
   };
 

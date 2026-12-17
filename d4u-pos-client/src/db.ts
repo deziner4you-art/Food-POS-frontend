@@ -57,6 +57,8 @@ export interface OfflineKOT {
   startTime: string; // ISO string format
   printCount: number;
   totalAmount?: number;
+  // Idempotency key: lets /pos-orders/sync-offline skip a KOT that was already synced.
+  client_request_id?: string;
   customer?: string;
   customerPhone?: string;
   customerAddress?: string;

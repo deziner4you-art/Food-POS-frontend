@@ -92,46 +92,62 @@ export class InventoryService {
   }
 
   // 3. Deduct Inventory for Order & Emit Soft Block Alert
-  async deductForOrder(orderId: number) {
+  //
+  // Idempotent + state-aware: an order's recipe stock is deducted AT MOST ONCE
+  // (marker = the "Auto-deduct for Order #id" ledger rows, guarded by a per-order
+  // advisory lock so concurrent/retried calls cannot both pass the check), and
+  // never for an order that is VOIDED or whose kitchen ticket was CANCELLED —
+  // stock must only leave for orders that really reached the kitchen.
+  async deductForOrder(orderId: number): Promise<{ deducted: boolean; reason?: string }> {
     try {
       const order = (await this.prisma.order.findUnique({
         where: { id: orderId },
         include: {
+          kot: true,
           items: { include: { product: { include: { recipe: { include: { ingredients: true } } } } } },
         },
-      })) as any; // Cast as any to bypass strict Prisma relation typings temporarily
+      })) as any;
 
-      if (!order) return;
+      if (!order) return { deducted: false, reason: 'ORDER_NOT_FOUND' };
+      if (order.status === 'VOIDED') return { deducted: false, reason: 'ORDER_VOIDED' };
+      if (order.kot && order.kot.status === 'CANCELLED') return { deducted: false, reason: 'KOT_CANCELLED' };
 
       const storeId = order.store_id;
+      const marker = `Auto-deduct for Order #${order.id}`;
+      const alerts: any[] = [];
 
-      await this.prisma.$transaction(async (tx) => {
+      const deducted = await this.prisma.$transaction(async (tx) => {
+        // Serialise concurrent deductions for the same order (namespace 4101).
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(4101, ${order.id}::int)`;
+        const already = await tx.inventoryTransactionLog.findFirst({
+          where: { reason: marker },
+          select: { id: true },
+        });
+        if (already) return false;
+
         for (const item of order.items) {
           if (!item.product || !item.product.recipe || !item.product.recipe.ingredients) continue;
 
           for (const recipeItem of item.product.recipe.ingredients) {
             const deductionAmount = recipeItem.quantity * item.quantity;
 
-            // Atomic Decrement
             const updatedItem = await tx.inventoryItem.update({
               where: { id: recipeItem.inventory_id },
               data: { quantity: { decrement: deductionAmount } },
             });
 
-            // Log transaction
             await tx.inventoryTransactionLog.create({
               data: {
                 inventory_id: recipeItem.inventory_id,
                 operation: 'SUBTRACT',
                 amount: deductionAmount,
-                reason: `Auto-deduct for Order #${order.id}`,
+                reason: marker,
                 changed_by: order.created_by || 1,
               },
             });
 
-            // Trigger Soft Block Alert if it goes into negative
             if (updatedItem.quantity < 0) {
-              this.gateway.server.emit('negative_inventory_alert', {
+              alerts.push({
                 store_id: storeId,
                 inventory_id: updatedItem.id,
                 name: updatedItem.name,
@@ -140,12 +156,56 @@ export class InventoryService {
             }
           }
         }
+        return true;
       });
+
+      // Emit only after the transaction committed.
+      for (const alert of alerts) this.gateway.server.emit('negative_inventory_alert', alert);
+      return { deducted, reason: deducted ? undefined : 'ALREADY_DEDUCTED' };
     } catch (e) {
-      console.error(
-        `[InventoryService] Error deducting for order ${orderId}:`,
-        e,
-      );
+      console.error(`[InventoryService] Error deducting for order ${orderId}:`, e);
+      return { deducted: false, reason: 'ERROR' };
+    }
+  }
+
+  // 3b. Give stock back for a voided order — only what deductForOrder took, only once.
+  async restoreForVoidedOrder(orderId: number, changedBy?: number): Promise<{ restored: boolean; reason?: string }> {
+    try {
+      const deductMarker = `Auto-deduct for Order #${orderId}`;
+      const restoreMarker = `Void-restore for Order #${orderId}`;
+      const restored = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(4101, ${orderId}::int)`;
+        const deductions = await tx.inventoryTransactionLog.findMany({
+          where: { reason: deductMarker },
+        });
+        if (deductions.length === 0) return false;
+        const done = await tx.inventoryTransactionLog.findFirst({
+          where: { reason: restoreMarker },
+          select: { id: true },
+        });
+        if (done) return false;
+
+        for (const d of deductions) {
+          await tx.inventoryItem.update({
+            where: { id: d.inventory_id },
+            data: { quantity: { increment: d.amount } },
+          });
+          await tx.inventoryTransactionLog.create({
+            data: {
+              inventory_id: d.inventory_id,
+              operation: 'ADD',
+              amount: d.amount,
+              reason: restoreMarker,
+              changed_by: changedBy || d.changed_by || 1,
+            },
+          });
+        }
+        return true;
+      });
+      return { restored, reason: restored ? undefined : 'NOTHING_TO_RESTORE' };
+    } catch (e) {
+      console.error(`[InventoryService] Error restoring stock for order ${orderId}:`, e);
+      return { restored: false, reason: 'ERROR' };
     }
   }
 

@@ -688,12 +688,21 @@ export class OnlineOrdersService {
         try {
           const itemsArr = JSON.parse(updated.items);
           for (const item of itemsArr) {
-            // item.name is what we have right now (the frontend sends id as string or product name)
-            // We look up the product by name and store_id to get its recipe
-            const product = await this.prisma.product.findFirst({
-              where: { store_id: updated.store_id, name: item.name },
-              include: { recipe: { include: { ingredients: true } } },
-            });
+            // Prefer the product id the storefront sends (names can be renamed or duplicated);
+            // fall back to the name only for legacy carts that carry no usable id.
+            const itemProductId = Number.parseInt(String(item.id ?? item.product_id ?? ''), 10);
+            let product = Number.isInteger(itemProductId) && itemProductId > 0
+              ? await this.prisma.product.findFirst({
+                  where: { id: itemProductId, store_id: updated.store_id },
+                  include: { recipe: { include: { ingredients: true } } },
+                })
+              : null;
+            if (!product && item.name) {
+              product = await this.prisma.product.findFirst({
+                where: { store_id: updated.store_id, name: item.name },
+                include: { recipe: { include: { ingredients: true } } },
+              });
+            }
 
             if (product && product.recipe && product.recipe.ingredients.length > 0) {
               for (const recipeItem of product.recipe.ingredients) {

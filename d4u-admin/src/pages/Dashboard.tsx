@@ -37,7 +37,9 @@ export default function Dashboard() {
 
         if (brandRes.ok) {
           const brandData = await brandRes.json();
-          setBrandOverview(Array.isArray(brandData) ? brandData : []);
+          // API returns { brand_id, stores: [...] }; older shape was a bare array.
+          const storeRows = Array.isArray(brandData) ? brandData : (Array.isArray(brandData?.stores) ? brandData.stores : []);
+          setBrandOverview(storeRows);
         }
         if (weeklyRes.ok) {
           const weeklyData = await weeklyRes.json();
@@ -67,8 +69,11 @@ export default function Dashboard() {
 
   // Calculate Revenue
   const filteredOverview = selectedBranchId ? brandOverview.filter(b => b.store_id === selectedBranchId) : brandOverview;
-  const totalRevenue = filteredOverview.reduce((sum, store) => sum + store.today_sales, 0);
-  const totalOrders = filteredOverview.reduce((sum, store) => sum + store.today_orders, 0);
+  const totalRevenue = filteredOverview.reduce((sum, store) => sum + (Number(store.today_sales) || 0), 0);
+  const totalOrders = filteredOverview.reduce((sum, store) => sum + (Number(store.today_orders) || 0), 0);
+  const yesterdayRevenue = filteredOverview.reduce((sum, store) => sum + (Number(store.yesterday_sales) || 0), 0);
+  // Real day-over-day change; null when yesterday had no paid sales (nothing to compare against).
+  const revenueDeltaPct = yesterdayRevenue > 0 ? ((totalRevenue - yesterdayRevenue) / yesterdayRevenue) * 100 : null;
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -87,14 +92,23 @@ export default function Dashboard() {
           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity"><DollarSign size={64} /></div>
           <p className="text-stitch-muted text-sm font-bold uppercase tracking-wider mb-2">Today's Revenue</p>
           <h3 className="text-4xl font-black text-stitch-success">{formatCurrency(totalRevenue)}</h3>
-          <p className="text-xs text-stitch-muted mt-2 flex items-center gap-1"><TrendingUp size={12} className="text-stitch-success" /> +14.5% vs yesterday</p>
+          <p className="text-xs text-stitch-muted mt-2 flex items-center gap-1">
+            {revenueDeltaPct === null ? (
+              <span>No paid sales yesterday to compare</span>
+            ) : (
+              <>
+                <TrendingUp size={12} className={revenueDeltaPct >= 0 ? 'text-stitch-success' : 'text-red-500 rotate-180'} />
+                {revenueDeltaPct >= 0 ? '+' : ''}{revenueDeltaPct.toFixed(1)}% vs yesterday
+              </>
+            )}
+          </p>
         </div>
 
         <div className="bg-gradient-to-br from-stitch-panel to-stitch-bg border border-stitch-border p-6 rounded-2xl shadow-xl relative overflow-hidden group">
           <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity"><ShoppingBag size={64} /></div>
           <p className="text-stitch-muted text-sm font-bold uppercase tracking-wider mb-2">Total Orders</p>
           <h3 className="text-4xl font-black text-stitch-ink">{totalOrders}</h3>
-          <p className="text-xs text-stitch-muted mt-2 flex items-center gap-1"><TrendingUp size={12} className="text-stitch-success" /> Active orders</p>
+          <p className="text-xs text-stitch-muted mt-2 flex items-center gap-1"><TrendingUp size={12} className="text-stitch-success" /> Paid orders today</p>
         </div>
 
         <div className="bg-gradient-to-br from-stitch-panel to-stitch-bg border border-stitch-border p-6 rounded-2xl shadow-xl relative overflow-hidden group">

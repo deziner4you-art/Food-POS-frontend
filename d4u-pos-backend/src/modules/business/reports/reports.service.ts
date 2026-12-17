@@ -2,6 +2,16 @@ import { Injectable, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 
+/**
+ * Revenue rule shared by every report (Live Analytics, Owner App, Daily, Weekly, Top Sellers):
+ * only PAID, non-voided orders count. Unpaid waiter/table orders (payment_status UNPAID) and
+ * COD/delivery orders not yet settled (UNPAID / PENDING_COD) are excluded until they are paid.
+ */
+export const REVENUE_ORDER_FILTER = {
+  status: { not: 'VOIDED' },
+  payment_status: 'PAID',
+} as const;
+
 @Injectable()
 export class ReportsService {
   constructor(private prisma: PrismaService) {}
@@ -160,7 +170,7 @@ export class ReportsService {
       this.prisma.order.findMany({
         where: {
           store_id,
-          status: { not: 'VOIDED' },
+          ...REVENUE_ORDER_FILTER,
           createdAt: { gte: start, lte: end },
         },
         include: {
@@ -186,7 +196,7 @@ export class ReportsService {
       this.prisma.order.findMany({
         where: {
           store_id,
-          status: { not: 'VOIDED' },
+          ...REVENUE_ORDER_FILTER,
           createdAt: { gte: sevenDaysStart, lte: end },
         },
         include: {
@@ -283,7 +293,7 @@ export class ReportsService {
     await this.validateStoreAccess(store_id, user);
     const where: any = {
       store_id,
-      status: { not: 'VOIDED' },
+      ...REVENUE_ORDER_FILTER,
     };
 
     let rangeStart = new Date();
@@ -325,7 +335,7 @@ export class ReportsService {
         orderBy: { createdAt: 'asc' },
       }),
       this.prisma.order.count({
-        where: { ...where, status: 'VOIDED' },
+        where: { ...where, status: 'VOIDED', payment_status: undefined },
       }),
     ]);
 
@@ -469,7 +479,7 @@ export class ReportsService {
     await this.validateStoreAccess(store_id, user);
     const items = await this.prisma.orderItem.groupBy({
       by: ['product_id'],
-      where: { order: { store_id, status: { not: 'VOIDED' } } },
+      where: { order: { store_id, ...REVENUE_ORDER_FILTER } },
       _sum: { quantity: true },
       _count: { id: true },
       orderBy: { _sum: { quantity: 'desc' } },
@@ -523,16 +533,29 @@ export class ReportsService {
         const today = new Date();
         today.setHours(0, 0, 0, 0);
 
-        const orders = await this.prisma.order.findMany({
-          where: {
-            store_id: store.id,
-            status: { not: 'VOIDED' },
-            createdAt: { gte: today },
-          },
-          include: {
-            items: { include: { product: true, variant: true } },
-          },
-        });
+        const yesterday = new Date(today);
+        yesterday.setDate(yesterday.getDate() - 1);
+
+        const [orders, yesterdayAgg] = await Promise.all([
+          this.prisma.order.findMany({
+            where: {
+              store_id: store.id,
+              ...REVENUE_ORDER_FILTER,
+              createdAt: { gte: today },
+            },
+            include: {
+              items: { include: { product: true, variant: true } },
+            },
+          }),
+          this.prisma.order.aggregate({
+            where: {
+              store_id: store.id,
+              ...REVENUE_ORDER_FILTER,
+              createdAt: { gte: yesterday, lt: today },
+            },
+            _sum: { total_amount: true },
+          }),
+        ]);
 
         const totalSales = orders.reduce((s, o) => s + o.total_amount, 0);
         const totalProfit = orders.reduce((s, o) => s + this.calculateOrderProfit(o), 0);
@@ -541,6 +564,7 @@ export class ReportsService {
           store_name: store.name,
           location: store.location,
           today_sales: Math.round(totalSales),
+          yesterday_sales: Math.round(yesterdayAgg._sum.total_amount || 0),
           today_profit: Math.round(totalProfit),
           today_orders: orders.length,
         };
@@ -569,7 +593,7 @@ export class ReportsService {
       const orders = await this.prisma.order.findMany({
         where: {
           store_id,
-          status: { not: 'VOIDED' },
+          ...REVENUE_ORDER_FILTER,
           createdAt: { gte: d, lte: end },
         },
         include: {

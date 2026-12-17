@@ -9,6 +9,8 @@ import {
   ParseIntPipe,
   Req,
 } from '@nestjs/common';
+import { UseGuards } from '@nestjs/common';
+import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { RequirePermissions, Public } from '../../../common/decorators';
 import { StoresService } from './stores.service';
 import { CreateStoreDto, UpdateStoreDto } from './dto';
@@ -22,6 +24,15 @@ export class StoresController {
   @Get()
   getAllStores(@Req() req: any) {
     return this.storesService.getAllStores(req.user);
+  }
+
+  // Server-side master-key check (the key never lives in client code).
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 15 * 60 * 1000, limit: 10 } })
+  @RequirePermissions('workspace.branches.restore')
+  @Post('recycle-bin/verify-key')
+  verifyMasterKey(@Req() req: any) {
+    return this.storesService.verifyMasterKey(req.headers['x-master-key'] as string);
   }
 
   @RequirePermissions('workspace.branches.read')

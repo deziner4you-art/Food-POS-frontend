@@ -2049,6 +2049,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             created_by: currentUser?.id || 1,
             customer_id: resolvedCustomerId || undefined,
             order_source: 'Delivery',
+            client_request_id: getOrderRequestId(customerAddress || ''),
             delivery_address: customerAddress,
             notes: orderNotes,
             items: cart.map((i: any) => ({
@@ -2099,6 +2100,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
         
         // DELIVERY GATE: Do not add pre-READY delivery order to activeDeliveries.
         // It will enter activeDeliveries when kitchen marks it READY.
+        resetOrderRequestId();
         setCart([]);
         setOrderNotes('');
         setToast({ message: `Delivery Order #${realOrderId} sent to Kitchen!`, type: 'success' });
@@ -2146,6 +2148,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
 
     const newKot = {
       orderId: nextOrderId,
+      client_request_id: (typeof crypto !== 'undefined' && 'randomUUID' in crypto) ? crypto.randomUUID() : `kot-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       type: orderType === 'Dine In' ? `Dine In (${tableNumber})` : orderType,
       customer: customerName,
       customerPhone: customerPhone,
@@ -2302,6 +2305,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             special_inst: i.modifiers?.length > 0 ? i.modifiers.map((m: any) => `+ ${m.name}`).join(', ') : '',
           })),
           order_source: 'WAITER',
+          client_request_id: getOrderRequestId(String(tableNumber || '')),
           table_no: tableNumber,
           terminal_session_id: currentUser.sessionId,
           notes: `Waiter: ${currentUser.name || 'Waiter Tablet'}`,
@@ -2311,6 +2315,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       if (!res.ok) throw new Error(data?.message || `Order failed (HTTP ${res.status})`);
 
       setToast({ message: 'Order sent to POS!', type: 'success' });
+      resetOrderRequestId();
       setCart([]);
       setTableNumber('');
     } catch (e: any) {
@@ -2425,6 +2430,21 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   // Coupon / voucher (QR scan or typed). `total` is the SERVER-priced grand
   // total for this exact cart (preview runs the same engine createOrder uses),
   // so what is shown and charged can never drift apart.
+  // Idempotency key for POST /pos-orders: stable for an unchanged cart (so a double-click or a
+  // retry after a timeout returns the SAME order instead of a duplicate), new once the cart
+  // changes or the order succeeded.
+  const orderRequestRef = useRef<{ sig: string; id: string } | null>(null);
+  const getOrderRequestId = (extra: string = ''): string => {
+    const sig = JSON.stringify([cart.map((i: any) => [i.id, i.variant_id, i.qty, i.price]), orderType, extra]);
+    if (!orderRequestRef.current || orderRequestRef.current.sig !== sig) {
+      const id = (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      orderRequestRef.current = { sig, id };
+    }
+    return orderRequestRef.current.id;
+  };
+  const resetOrderRequestId = () => { orderRequestRef.current = null; };
   const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number; total: number } | null>(null);
   const [couponInput, setCouponInput] = useState('');
   const [couponError, setCouponError] = useState('');
@@ -2637,7 +2657,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const [branchName, setBranchName] = useState(`Branch ${currentUser?.store_id}`);
   
   useEffect(() => {
-    fetch(`${BACKEND_URL}/stores`)
+    apiFetch('/stores', { auth: true })
       .then(res => res.json())
       .then(data => {
          const stores = Array.isArray(data) ? data : (data.value || data.stores || []);
@@ -5984,6 +6004,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     // what's actually usable regardless of what's sent here.
                     redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
                     couponCode: appliedCoupon?.code,
+                    client_request_id: getOrderRequestId(appliedCoupon?.code || ''),
                     items: cart.map(i => ({
                       product_id: i.id || 1,
                       variant_id: i.variant_id,
@@ -6031,6 +6052,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     // It will enter activeDeliveries when kitchen marks it READY.
 
                     if (pointsToRedeem > 0) setPointsToRedeem(0);
+                    resetOrderRequestId();
                     setAppliedCoupon(null);
                     setCouponError('');
                   } catch (e) {
@@ -6046,6 +6068,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
 
                     const newKot = {
                       orderId: nextOrderId,
+                      // Same key as the failed online attempt: if the server actually created it, sync skips this copy.
+                      client_request_id: getOrderRequestId(appliedCoupon?.code || ''),
                       type: orderType === 'Dine In' ? `Dine In (${tableNumber})` : orderType,
                       customer: customerName,
                       customerPhone: customerPhone,

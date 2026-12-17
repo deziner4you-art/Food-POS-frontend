@@ -3,6 +3,7 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 import * as bcrypt from 'bcryptjs';
 import { TwoFactorService } from '../auth/two-factor.service';
+import { assertMasterKey } from '../../../common/security/master-key.util';
 import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 
 @Injectable()
@@ -18,7 +19,44 @@ export class StoresService {
     return new TwoFactorService(this.prisma).assertStepUp(userId, code);
   }
 
+  /**
+   * Unauthenticated callers (website branch picker, online ordering) get a
+   * whitelist only: no owner contacts, package/module entitlements, business-day
+   * state, subscription or status internals.
+   */
+  async getPublicStores() {
+    const stores = await this.prisma.store.findMany({
+      where: { status: 'ACTIVE', brand: { status: 'ACTIVE' } },
+      select: {
+        id: true,
+        brand_id: true,
+        name: true,
+        location: true,
+        address: true,
+        map_pin: true,
+        landline: true,
+        whatsapp: true,
+        email: true,
+        website: true,
+        is_online: true,
+        status: true,
+        brand: { select: { id: true, name: true, currency: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    return stores;
+  }
+
+  async getPublicBrands() {
+    return this.prisma.brand.findMany({
+      where: { status: 'ACTIVE' },
+      select: { id: true, name: true, currency: true },
+      orderBy: { id: 'asc' },
+    });
+  }
+
   async getAllBrands(user?: any) {
+    if (!user) return this.getPublicBrands();
     const whereClause: any = { status: 'ACTIVE' };
     if (user) {
       const scope = await resolveCallerScope(this.prisma, user);
@@ -35,6 +73,7 @@ export class StoresService {
   }
 
   async getAllStores(user?: any) {
+    if (!user) return this.getPublicStores();
     const whereClause: any = { status: { in: ['ACTIVE', 'SUSPENDED', 'MAINTENANCE'] } };
     if (user) {
       const scope = await resolveCallerScope(this.prisma, user);
@@ -207,10 +246,14 @@ export class StoresService {
     });
   }
 
+  /** Lets the admin UI check the key server-side before opening the recycle bin. */
+  verifyMasterKey(masterKey: string) {
+    assertMasterKey(masterKey);
+    return { ok: true };
+  }
+
   async restoreStores(storeIds: number[], masterKey: string) {
-    if (masterKey !== 'MASTER_2026') {
-      throw new UnauthorizedException('Invalid Master Key');
-    }
+    assertMasterKey(masterKey);
     return this.prisma.$transaction(async (tx) => {
       await tx.store.updateMany({
         where: { id: { in: storeIds } },
@@ -271,9 +314,7 @@ export class StoresService {
   }
 
   async restoreBrands(brandIds: number[], masterKey: string) {
-    if (masterKey !== 'MASTER_2026') {
-      throw new UnauthorizedException('Invalid Master Key');
-    }
+    assertMasterKey(masterKey);
 
     return this.prisma.$transaction(async (tx) => {
       await tx.brand.updateMany({

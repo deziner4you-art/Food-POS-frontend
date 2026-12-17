@@ -89,11 +89,25 @@ export class PosOrdersService {
     delivery_address?: string;
     notes?: string;
     couponCode?: string;
+    client_request_id?: string;
     manager_override_by?: number;
     coupon_blocked?: boolean;
     loyalty_blocked?: boolean;
     rejected_promotions?: { type: string; reason: string }[];
   }) {
+    // Idempotency: a retried or double-clicked submit carrying the same key gets the
+    // order that was already created instead of a duplicate (and a second stock cut).
+    const requestId = body.client_request_id?.trim() || undefined;
+    const findExisting = () =>
+      this.prisma.order.findFirst({
+        where: { store_id: body.store_id, client_request_id: requestId },
+        include: { items: { include: { product: true, variant: true } } },
+      });
+    if (requestId) {
+      const existing = await findExisting();
+      if (existing) return { success: true, order: existing, duplicate: true };
+    }
+
     // A customer (and their loyalty balance) must belong to the same brand
     // as the store taking the order -- otherwise points of another tenant's
     // customer could be redeemed here.
@@ -132,7 +146,9 @@ export class PosOrdersService {
     const isWaiter = typeof body.order_source === 'string' && body.order_source.toUpperCase() === 'WAITER';
 
     // Order + Items + KOT ایک ہی transaction میں
-    const result = await this.prisma.$transaction(async (tx) => {
+    let result: any;
+    try {
+    result = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
           store_id: body.store_id,
@@ -152,6 +168,7 @@ export class PosOrdersService {
           payment_status: (isDelivery || isWaiter) ? 'UNPAID' : (body.payment_status ?? 'PAID'),
           table_no: body.table_no ?? null,
           terminal_session_id: body.terminal_session_id ?? null,
+          client_request_id: requestId ?? null,
           is_offline: body.is_offline ?? false,
           delivery_address: body.delivery_address ?? null,
           // MARKETING-002: Promotion Execution Engine attribution
@@ -261,6 +278,14 @@ export class PosOrdersService {
 
       return order;
     });
+    } catch (e: any) {
+      // Two identical submits raced past the pre-check: the unique key rejected the loser.
+      if (requestId && e?.code === 'P2002') {
+        const existing = await findExisting();
+        if (existing) return { success: true, order: existing, duplicate: true };
+      }
+      throw e;
+    }
 
     console.log(
       `[NEW POS ORDER] #${result.id} | Total: Rs.${total_amount} | Store: ${body.store_id}`,
@@ -349,11 +374,19 @@ export class PosOrdersService {
       return { success: true, order };
     }
 
+    // Stock goes back ONLY if the kitchen never started this order (KOT still NEW):
+    // food already accepted/prepared is real waste and stays deducted.
+    const kotBeforeVoid = await this.prisma.kOT.findFirst({ where: { order_id: id }, select: { status: true } });
+
     // KOT بھی CANCELLED کریں
     await this.prisma.kOT.updateMany({
       where: { order_id: id },
       data: { status: 'CANCELLED' },
     });
+
+    if (!kotBeforeVoid || kotBeforeVoid.status === 'NEW') {
+      await this.inventoryService.restoreForVoidedOrder(id, body.approved_by);
+    }
 
     // Free the dine-in table (if any) this order was holding.
     await this.tablesService.releaseTableByOrderId(id);
@@ -483,7 +516,8 @@ export class PosOrdersService {
   // Sync locally stored Dexie offline orders
   async syncOfflineOrders(orders: any[]) {
     // We will use a transaction to insert all orders safely
-    return this.prisma.$transaction(async (tx) => {
+    const createdOrderIds: number[] = [];
+    const syncResult = await this.prisma.$transaction(async (tx) => {
       let syncedCount = 0;
       for (const order of orders) {
         // Parse itemsData if available, otherwise fallback to empty array
@@ -495,6 +529,19 @@ export class PosOrdersService {
         }
 
         if (!order.store_id) throw new Error('Missing store_id in offline sync order');
+
+        // A queued order that was already synced (retry after a dropped response) is skipped.
+        const syncKey: string | undefined =
+          typeof order.client_request_id === 'string' && order.client_request_id.trim()
+            ? order.client_request_id.trim()
+            : undefined;
+        if (syncKey) {
+          const already = await tx.order.findFirst({
+            where: { store_id: order.store_id, client_request_id: syncKey },
+            select: { id: true },
+          });
+          if (already) continue;
+        }
 
         // business_day_id used to be REQUIRED from the client, but neither
         // local-fallback KOT object anywhere in the POS ever actually set
@@ -556,6 +603,7 @@ export class PosOrdersService {
             payment_status: isDelivery ? 'UNPAID' : 'PAID',
             payment_method: isDelivery ? 'COD' : (order.paymentMethod || 'CASH'),
             is_offline: true,
+            client_request_id: syncKey ?? null,
             // created_by is a required (non-nullable) relation to User --
             // neither local-fallback KOT object anywhere in the POS ever
             // actually set this field, so it was always `undefined ||
@@ -609,10 +657,19 @@ export class PosOrdersService {
           }
         }
 
+        createdOrderIds.push(newOrder.id);
         syncedCount++;
       }
       return { success: true, syncedCount };
     });
+
+    // Offline-synced orders must leave stock too (idempotent, so a replay can never cut twice).
+    for (const orderId of createdOrderIds) {
+      this.inventoryService
+        .deductForOrder(orderId)
+        .catch((err) => console.error(`[PosOrders] Failed to deduct inventory for synced #${orderId}:`, err));
+    }
+    return syncResult;
   }
 
   // Delivery lifecycle progression for POS-native delivery orders

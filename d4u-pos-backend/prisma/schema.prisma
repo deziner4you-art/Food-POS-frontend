@@ -936,6 +936,7 @@ model Order {
   is_offline       Boolean  @default(false)
   table_no         String? // For dine-in
   terminal_session_id Int? // Waiter terminal that created this order, if any
+  client_request_id String? // Idempotency key sent by the POS: a retried/double-submitted POST returns the same order
 
   // Audit Trail
   created_by       Int // Cashier
@@ -975,6 +976,8 @@ model Order {
   kot         KOT?
   onlineOrder OnlineOrder?
   createdAt   DateTime     @default(now())
+
+  @@unique([store_id, client_request_id])
 }
 
 model OrderItem {

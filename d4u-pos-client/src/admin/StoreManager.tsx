@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Store, Plus, Edit, Trash2, CheckCircle, XCircle } from 'lucide-react';
 import { customAlert, customSuccess, customConfirm } from '../utils/alerts';
-import { BACKEND_URL } from '../config/backend';
+import { apiFetch } from '../pos/api';
 
 export default function StoreManager() {
   const [stores, setStores] = useState<any[]>([]);
@@ -11,7 +11,7 @@ export default function StoreManager() {
 
   const fetchStores = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/stores`);
+      const res = await apiFetch('/stores', { auth: true });
       if (res.ok) setStores(await res.json());
     } catch (e) {
       console.error('Failed to fetch stores', e);
@@ -26,8 +26,9 @@ export default function StoreManager() {
     e.preventDefault();
     try {
       const method = isEditing ? 'PATCH' : 'POST';
-      const url = isEditing ? `${BACKEND_URL}/stores/${formData.id}` : `${BACKEND_URL}/stores`;
-      const res = await fetch(url, {
+      const url = isEditing ? `/stores/${formData.id}` : '/stores';
+      const res = await apiFetch(url, {
+        auth: true,
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...formData, brand_id: currentUser?.brand_id })
@@ -50,7 +51,7 @@ export default function StoreManager() {
   const handleDelete = async (id: number) => {
     if (!(await customConfirm('Are you sure you want to delete this store?'))) return;
     try {
-      await fetch(`${BACKEND_URL}/stores/${id}`, { method: 'DELETE' });
+      await apiFetch(`/stores/${id}`, { method: 'DELETE', auth: true });
       fetchStores();
     } catch (e) {
       console.error('Delete error', e);
@@ -59,7 +60,8 @@ export default function StoreManager() {
 
   const toggleStatus = async (store: any) => {
     try {
-      await fetch(`${BACKEND_URL}/stores/${store.id}`, {
+      await apiFetch(`/stores/${store.id}`, {
+        auth: true,
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_online: !store.is_online })

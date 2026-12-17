@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { StoresController } from './stores.controller';
 import { StoresService } from './stores.service';
 import { PERMISSIONS_KEY } from '../../../common/decorators/permissions.decorator';
@@ -11,9 +12,18 @@ describe('StoresController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [StoresController],
       providers: [{ provide: StoresService, useValue: {} }],
-    }).compile();
+    })
+      .overrideGuard(ThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<StoresController>(StoresController);
+  });
+
+  it('POST /stores/recycle-bin/verify-key requires workspace.branches.restore and is not public', () => {
+    const handler = StoresController.prototype.verifyMasterKey;
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual(['workspace.branches.restore']);
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, handler)).toBeUndefined();
   });
 
   it('should be defined', () => {

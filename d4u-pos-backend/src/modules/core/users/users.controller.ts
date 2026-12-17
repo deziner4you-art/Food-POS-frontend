@@ -26,12 +26,14 @@ export class UsersController {
   @RequirePermissions('auth.users.read')
   @Get()
   getAllUsers(
+    @Req() req: any,
     @Query('brand_id') brand_id?: string,
     @Query('store_id') store_id?: string,
   ) {
-    if (store_id) return this.usersService.getUsersByStore(Number(store_id));
-    if (brand_id) return this.usersService.getUsersByBrand(Number(brand_id));
-    return this.usersService.getAllUsers();
+    return this.usersService.listUsers(req.user, {
+      store_id: store_id ? Number(store_id) : undefined,
+      brand_id: brand_id ? Number(brand_id) : undefined,
+    });
   }
 
   @RequirePermissions('auth.users.read')
