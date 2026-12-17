@@ -1,8 +1,8 @@
 # Changelog (AI Team)
 
-| 2026-12-17 | Claude | Order idempotency key, offline-sync stock, online stock by id, tenant-scoped /users | See sprint 30.25 in `AI_TEAM_PROGRESS.md` | Additive migration `20261217130000_order_client_request_id` (nullable column + unique index; applied to LOCAL DB only). Older POS builds that don't send the key keep working unchanged. |
+| 2026-12-17 | Claude | Order idempotency key, offline-sync stock, online stock by id, tenant-scoped /users | See sprint 30.25 in `AI_TEAM_PROGRESS.md` (commit `b79a38a`) | Additive migration `20261217130000_order_client_request_id` (nullable column + unique index; applied to LOCAL DB only). Older POS builds that don't send the key keep working unchanged. |
 
-| 2026-12-17 | Claude | Bug round: analytics revenue, paid-only revenue rule, stock deduction once, public /stores lockdown, master key to env | See sprint 30.24 in `AI_TEAM_PROGRESS.md` | No schema change. DEPLOY NOTE: add `RECYCLE_BIN_MASTER_KEY=<secret>` to the VPS backend `.env` (rsync excludes .env) or recycle-bin restore returns 503. Reports now count only PAID orders (unpaid waiter/COD orders appear after settlement). Anonymous `/stores` data reduced to a whitelist. |
+| 2026-12-17 | Claude | Bug round: analytics revenue, paid-only revenue rule, stock deduction once, public /stores lockdown, master key to env | See sprint 30.24 in `AI_TEAM_PROGRESS.md` (commit `b79a38a`, rollback tag `rollback/pre-buground-30-24-25`, admin tag `deploy-d4u-admin-bugs-20261217`) | No schema change. DEPLOY NOTE: add `RECYCLE_BIN_MASTER_KEY=<secret>` to the VPS backend `.env` (rsync excludes .env) or recycle-bin restore returns 503. Reports now count only PAID orders (unpaid waiter/COD orders appear after settlement). Anonymous `/stores` data reduced to a whitelist. |
 
 | 2026-12-17 | Claude | Google Authenticator 2FA + QR/manual coupon redemption | See sprint 30.23 in `AI_TEAM_PROGRESS.md` | Additive migration `20261217100000_totp_and_coupons` (User totp_* columns, `Coupon`, `CouponRedemption`); CI `migrate deploy` applies it on push. 2FA is opt-in per user. Admin deploy needs tag `deploy-d4u-admin-*`. |
 
