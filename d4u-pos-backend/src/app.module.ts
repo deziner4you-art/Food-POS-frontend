@@ -16,6 +16,7 @@ import { PrismaModule } from './database/prisma/prisma.module';
 import { InventoryModule } from './modules/business/inventory/inventory.module';
 import { DealModule } from './modules/business/deal/deal.module';
 import { MarketingModule } from './modules/business/marketing/marketing.module';
+import { CouponsModule } from './modules/business/coupons/coupons.module';
 import { CatalogModule } from './modules/business/catalog/catalog.module';
 
 // نئے Modules (ابھی بنائے ہیں)
@@ -59,6 +60,7 @@ import { KitchenModule } from './modules/business/kitchen/kitchen.module';
     InventoryModule,
     DealModule,
     MarketingModule,
+    CouponsModule,
     ReportsModule,
     OnlineOrdersModule,
     RiderModule,

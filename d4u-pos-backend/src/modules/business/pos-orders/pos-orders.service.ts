@@ -1,3 +1,4 @@
+import { consumeCoupon } from '../coupons/coupon.util';
 import {
   Injectable,
   NotFoundException,
@@ -180,6 +181,18 @@ export class PosOrdersService {
         },
         include: { items: { include: { product: true, variant: true } } },
       });
+
+      // Coupon redemption -- atomic with the order: a coupon that was used by
+      // someone else a moment ago aborts (rolls back) this whole order.
+      if (pricingResult.couponId) {
+        await consumeCoupon(tx, {
+          couponId: pricingResult.couponId,
+          discount: pricingResult.couponDiscount,
+          storeId: body.store_id,
+          redeemedBy: body.created_by,
+          orderId: order.id,
+        });
+      }
 
       // Dine-in table assignment — validates the table isn't already occupied
       // by a different active order; rolls back the whole order on conflict.

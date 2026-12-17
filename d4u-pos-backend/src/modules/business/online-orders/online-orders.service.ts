@@ -1,3 +1,4 @@
+import { consumeCoupon } from '../coupons/coupon.util';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
@@ -113,6 +114,15 @@ export class OnlineOrdersService {
         where: { id: order.id },
         data: { orderId: order.id },
       });
+
+      if (pricingResult.couponId) {
+        await consumeCoupon(tx, {
+          couponId: pricingResult.couponId,
+          discount: pricingResult.couponDiscount,
+          storeId,
+          onlineOrderId: order.id,
+        });
+      }
 
       // Redeem Loyalty Points — uses pricingResult.pointsRedeemed (the real,
       // capped number computed by calculatePricing from the customer's

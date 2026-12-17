@@ -12,6 +12,7 @@ import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 
 import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
+import { TwoFactorService } from './two-factor.service';
 
 @Injectable()
 export class AuthService {
@@ -19,7 +20,13 @@ export class AuthService {
     private prisma: PrismaService,
     private jwtService: JwtService,
     private mail: MailService,
-  ) {}
+  ) {
+    // Stateless (only needs Prisma); created here so existing AuthService
+    // construction sites/specs keep working unchanged.
+    this.twoFactor = new TwoFactorService(prisma);
+  }
+
+  private twoFactor: TwoFactorService;
 
   // ---------------------------------------------------------------
   // PRIVATE: Build JWT payload from user + active assignment
@@ -99,7 +106,7 @@ export class AuthService {
   // ---------------------------------------------------------------
   // LOGIN
   // ---------------------------------------------------------------
-  async login(phone: string, pin: string, deviceId?: string) {
+  async login(phone: string, pin: string, deviceId?: string, totpCode?: string) {
     const user = await this.prisma.user.findUnique({
       where: { phone },
       include: { role: true, store: true, brand: true },
@@ -112,6 +119,12 @@ export class AuthService {
 
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Account is suspended or terminated.');
+    }
+
+    // Second factor (Google Authenticator) -- only after the password is
+    // proven, so the response never reveals whether an unknown account has 2FA.
+    if (user.totp_enabled) {
+      await this.twoFactor.assertLoginCode(user.id, totpCode);
     }
 
     // Legacy workspace check (backward compatibility for non-SuperAdmin)
@@ -347,6 +360,29 @@ export class AuthService {
       user.brand_id,
     );
     return generic;
+  }
+
+  /** Reset using the Google Authenticator code instead of an emailed OTP. */
+  async resetPasswordWithTotp(identifier: string, totpCode: string, newPin: string) {
+    const invalid = new BadRequestException('Invalid or expired verification code.');
+    const user = await this.findUserForReset(identifier);
+    if (!user || user.status !== 'ACTIVE' || !user.totp_enabled) throw invalid;
+    if (!(await this.twoFactor.verifyForUser(user.id, totpCode))) throw invalid;
+    return this.applyPasswordReset(user.id, newPin);
+  }
+
+  private async applyPasswordReset(userId: number, newPin: string) {
+    const hashedPin = await bcrypt.hash(newPin, 10);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.passwordResetOtp.updateMany({ where: { user_id: userId, used_at: null }, data: { used_at: now } }),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { hashedPin, must_change_password: false, password_changed_at: now, password_reset_at: now },
+      }),
+      this.prisma.refreshToken.updateMany({ where: { user_id: userId }, data: { is_revoked: true } }),
+    ]);
+    return { success: true, message: 'Password reset successfully. You can now log in with the new password.' };
   }
 
   async resetPasswordWithOtp(identifier: string, otp: string, newPin: string) {

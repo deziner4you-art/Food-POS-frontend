@@ -17,6 +17,8 @@ export default function HQOverview() {
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteReason, setDeleteReason] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [deleteTotp, setDeleteTotp] = useState('');
+  const [needDeleteTotp, setNeedDeleteTotp] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Recycle Bin Auth State
@@ -30,6 +32,9 @@ export default function HQOverview() {
   const [subMethod, setSubMethod] = useState('BANK_TRANSFER');
   const [subRef, setSubRef] = useState('');
   const [subLoading, setSubLoading] = useState(false);
+  const [subTotp, setSubTotp] = useState('');
+  const [needSubTotp, setNeedSubTotp] = useState(false);
+  const [subError, setSubError] = useState('');
 
   const storedUser = localStorage.getItem('d4u_admin_user');
   const user = storedUser ? JSON.parse(storedUser) : null;
@@ -52,8 +57,8 @@ export default function HQOverview() {
     
     const endpoint = deleteModal.type === 'brand' ? '/stores/bulk-delete-brands' : '/stores/bulk-delete';
     const payload = deleteModal.type === 'brand' 
-      ? { brandIds: [deleteModal.id], password: deletePassword, reason: deleteReason }
-      : { storeIds: [deleteModal.id], password: deletePassword, reason: deleteReason };
+      ? { brandIds: [deleteModal.id], password: deletePassword, reason: deleteReason, totp_code: deleteTotp || undefined }
+      : { storeIds: [deleteModal.id], password: deletePassword, reason: deleteReason, totp_code: deleteTotp || undefined };
 
     try {
       const res = await apiFetch(endpoint, {
@@ -62,6 +67,7 @@ export default function HQOverview() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data?.code === 'TOTP_REQUIRED') setNeedDeleteTotp(true);
         throw new Error(data.message || 'Failed to delete');
       }
       
@@ -87,14 +93,18 @@ export default function HQOverview() {
     e.preventDefault();
     if (!subModal) return;
     setSubLoading(true);
+    setSubError('');
     
     try {
       if (subModal.type === 'RENEW') {
         const res = await apiFetch(`/subscription/${subModal.subId}/renew`, {
           method: 'POST',
-          body: JSON.stringify({ amount_paid: subAmount, payment_method: subMethod, reference_number: subRef })
+          body: JSON.stringify({ amount_paid: subAmount, payment_method: subMethod, reference_number: subRef, totp_code: subTotp || undefined })
         });
-        if (res.ok) window.location.reload();
+        if (res.ok) { window.location.reload(); return; }
+        const d = await res.json().catch(() => ({}));
+        if (d?.code === 'TOTP_REQUIRED') setNeedSubTotp(true);
+        setSubError(d?.message || 'Could not record the payment.');
       }
     } catch (err) {
       console.error(err);
@@ -360,6 +370,23 @@ export default function HQOverview() {
                 />
               </div>
 
+              {needDeleteTotp && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-400 mb-2 uppercase tracking-wider">Google Authenticator code</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={deleteTotp}
+                    onChange={e => setDeleteTotp(e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11))}
+                    placeholder="6-digit code"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-white focus:border-red-500 outline-none tracking-widest"
+                    autoFocus
+                    required
+                  />
+                </div>
+              )}
+
               {deleteError && (
                 <div className="flex items-center gap-2 text-red-400 text-sm bg-red-500/10 p-3 rounded-xl border border-red-500/20">
                   <AlertCircle size={16} /> {deleteError}
@@ -369,7 +396,7 @@ export default function HQOverview() {
               <div className="flex gap-3 pt-2">
                 <button 
                   type="button"
-                  onClick={() => { setDeleteModal(null); setDeleteError(''); setDeletePassword(''); setDeleteReason(''); }}
+                  onClick={() => { setDeleteModal(null); setDeleteError(''); setDeletePassword(''); setDeleteReason(''); setDeleteTotp(''); setNeedDeleteTotp(false); }}
                   className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 rounded-xl transition-colors"
                 >
                   Cancel
@@ -490,6 +517,23 @@ export default function HQOverview() {
                       placeholder="e.g. TXN12345"
                     />
                   </div>
+                  {needSubTotp && (
+                    <div className="mb-4">
+                      <label className="block text-slate-400 text-xs font-bold uppercase tracking-wider mb-2">Google Authenticator code</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={subTotp}
+                        onChange={(e) => setSubTotp(e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11))}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-white focus:border-green-500 outline-none tracking-widest"
+                        placeholder="6-digit code"
+                        autoFocus
+                        required
+                      />
+                    </div>
+                  )}
+                  {subError && <p className="mb-4 text-red-400 text-sm">{subError}</p>}
                   <button 
                     type="submit" 
                     disabled={subLoading}

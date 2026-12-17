@@ -1,5 +1,7 @@
 # Changelog (AI Team)
 
+| 2026-12-17 | Claude | Google Authenticator 2FA + QR/manual coupon redemption | See sprint 30.23 in `AI_TEAM_PROGRESS.md` | Additive migration `20261217100000_totp_and_coupons` (User totp_* columns, `Coupon`, `CouponRedemption`); CI `migrate deploy` applies it on push. 2FA is opt-in per user. Admin deploy needs tag `deploy-d4u-admin-*`. |
+
 | 2026-12-17 | Claude | SaaS security hardening: marketing tenant isolation, POS order validation, platform endpoints | See sprint 30.22 in `AI_TEAM_PROGRESS.md` | Backend only, no schema/migration. Behaviour changes to be aware of: subscription renew/suspend/onboarding now Super Admin only; `/auth/offline-credentials` requires auth; `POST /pos-orders` rejects qty<=0 / negative price / empty cart and ignores client `created_by`; marketing KPIs/scheduled discounts are per brand. |
 
 | 2026-12-17 | Claude | Fix 5 live-demo bugs (POS KOT, POS Pay auth, brand isolation, role escalation, master key storage) | See sprint 30.21 in `AI_TEAM_PROGRESS.md` | Backend: new `resolveCallerScope` (role/brand from DB, since JWT carries neither); `/stores`, `/stores/brands`, `/stores/:id` scoped to caller brand; `/users/roles` filtered and user create/update enforce role assignability. POS: KOT id restored, Pay sends Bearer token. Admin: master key in memory only. No DB/schema change, no migration. |

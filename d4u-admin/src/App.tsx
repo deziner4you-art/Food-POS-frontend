@@ -29,7 +29,9 @@ import PurchaseManager from './pages/PurchaseManager';
 import DeliveryExceptions from './pages/DeliveryExceptions';
 import EmailSettings from './pages/EmailSettings';
 
-import { Megaphone, ShieldCheck, ChevronLeft, ChevronRight, Building2, Mail } from 'lucide-react';
+import { Megaphone, ShieldCheck, ChevronLeft, ChevronRight, Building2, Mail, Ticket } from 'lucide-react';
+import SecuritySettings from './pages/SecuritySettings';
+import Coupons from './pages/Coupons';
 import { Toaster } from 'react-hot-toast';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
@@ -71,6 +73,7 @@ function AdminLayout({ children, onLogout, user, forceBootstrap }: { children: R
       ...(canUse('recipes') ? [{ path: '/recipes', label: 'Recipe Costing', icon: ChefHat, color: 'text-[#fbbf24]', bg: 'bg-[#fbbf24]/20' }] : []),
       ...(canUse('vendors') ? [{ path: '/purchase', label: 'Purchase & Receiving', icon: ShoppingCart, color: 'text-orange-400', bg: 'bg-orange-500/20' }] : []),
       ...(canUse('marketing') ? [{ path: '/marketing', label: 'Marketing Hub', icon: Megaphone, color: 'text-[#10b981]', bg: 'bg-[#10b981]/20' }] : []),
+      ...(canUse('marketing') ? [{ path: '/coupons', label: 'Coupons & QR', icon: Ticket, color: 'text-yellow-400', bg: 'bg-yellow-500/20' }] : []),
       ...(canUse('crm') ? [{ path: '/customers', label: 'CRM & Loyalty', icon: Users, color: 'text-amber-400', bg: 'bg-amber-500/20' }] : []),
       ...(canUse('cms') ? [{ path: '/cms', label: 'Website CMS', icon: Globe, color: 'text-[#ec4899]', bg: 'bg-[#ec4899]/20' }] : []),
       ...(canUse('rider') ? [{ path: '/exceptions', label: 'Order Clearance', icon: Activity, color: 'text-red-400', bg: 'bg-red-500/20' }] : [])
@@ -84,6 +87,11 @@ function AdminLayout({ children, onLogout, user, forceBootstrap }: { children: R
     navItems.push({ path: '/saas', label: 'SaaS Setup', icon: ShieldCheck, color: 'text-purple-400', bg: 'bg-purple-500/20' });
     navItems.push({ path: '/branches', label: 'Branches (Stores)', icon: Store, color: 'text-teal-400', bg: 'bg-teal-500/20' });
     navItems.push({ path: '/health', label: 'System Health', icon: Activity, color: 'text-emerald-400', bg: 'bg-emerald-500/20' });
+  }
+
+  // Every signed-in admin user can protect their own account with Google Authenticator.
+  if (!forceBootstrap) {
+    navItems.push({ path: '/security', label: 'Security (2FA)', icon: ShieldCheck, color: 'text-emerald-400', bg: 'bg-emerald-500/20' });
   }
 
   if (!forceBootstrap && !isBranchEntered && ['Super Admin', 'Brand Owner', 'Business Owner'].includes(user?.role)) {
@@ -235,6 +243,7 @@ function MainApp({ user, handleLogout }: { user: any, handleLogout: () => void }
         <Route path="/recipes" element={<ModuleBoundary moduleKey="recipes" user={user}><RecipeManager /></ModuleBoundary>} />
         <Route path="/purchase" element={<ModuleBoundary moduleKey="vendors" user={user}><PurchaseManager /></ModuleBoundary>} />
         <Route path="/marketing" element={<ModuleBoundary moduleKey="marketing" user={user}><MarketingHub /></ModuleBoundary>} />
+        <Route path="/coupons" element={<ModuleBoundary moduleKey="marketing" user={user}><Coupons /></ModuleBoundary>} />
         <Route path="/customers" element={<ModuleBoundary moduleKey="crm" user={user}><CustomersManager /></ModuleBoundary>} />
         <Route path="/cms" element={<ModuleBoundary moduleKey="cms" user={user}><CmsManager /></ModuleBoundary>} />
         <Route path="/exceptions" element={<ModuleBoundary moduleKey="rider" user={user}><DeliveryExceptions /></ModuleBoundary>} />
@@ -243,6 +252,7 @@ function MainApp({ user, handleLogout }: { user: any, handleLogout: () => void }
         <Route path="/setup" element={<SetupWizard />} />
         <Route path="/saas" element={<SuperAdmin />} />
         <Route path="/email-settings" element={<EmailSettings />} />
+        <Route path="/security" element={<SecuritySettings />} />
         <Route path="/branches" element={<StoreManager />} />
         <Route path="/recycle-bin" element={<RecycleBin />} />
         <Route path="/health" element={<HealthDashboard />} />
@@ -257,6 +267,8 @@ export default function App() {
   const [user, setUser] = useState<any>(null);
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [needTotp, setNeedTotp] = useState(false);
   const [error, setError] = useState('');
   const [showForgot, setShowForgot] = useState(false);
 
@@ -309,9 +321,19 @@ export default function App() {
       const res = await fetch(`${BACKEND_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-device-id': getDeviceId() },
-        body: JSON.stringify({ phone, pin })
+        body: JSON.stringify({ phone, pin, ...(needTotp && totpCode ? { totp_code: totpCode.trim() } : {}) })
       });
-      if (!res.ok) throw new Error('Invalid Credentials');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        // Password was right but the account has Google Authenticator on:
+        // reveal the code box instead of a generic failure.
+        if (err?.code === 'TOTP_REQUIRED') {
+          setNeedTotp(true);
+          throw new Error('Enter the 6-digit code from your Google Authenticator app.');
+        }
+        if (err?.code === 'TOTP_INVALID') throw new Error('That authenticator code is not valid. Try the next code, or use a recovery code.');
+        throw new Error('Invalid Credentials');
+      }
       const data = await res.json();
 
       const ADMIN_ROLES = [
@@ -327,6 +349,8 @@ export default function App() {
         throw new Error('Access Denied. Admins and Owners only.');
       }
 
+      setNeedTotp(false);
+      setTotpCode('');
       setUser(data.user);
       localStorage.setItem('d4u_admin_user', JSON.stringify(data.user));
       // Stores refresh_token too — see utils/session.ts's proactive silent
@@ -398,6 +422,23 @@ export default function App() {
                 required
               />
             </div>
+            {needTotp && (
+              <div>
+                <label className="block text-xs font-bold text-slate-400 mb-1">Google Authenticator code</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={totpCode}
+                  onChange={e => setTotpCode(e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11))}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white focus:border-[#ec4899] outline-none tracking-[0.4em] text-center"
+                  placeholder="123456"
+                  autoFocus
+                  required
+                />
+                <p className="text-[11px] text-slate-500 mt-1">Lost your phone? Enter one of your recovery codes instead.</p>
+              </div>
+            )}
             {error && <p className="text-red-400 text-xs font-bold text-center">{error}</p>}
             <div className="text-right">
               <button type="button" onClick={() => setShowForgot(true)} className="text-xs text-slate-400 hover:text-[#ec4899] underline">Forgot password?</button>

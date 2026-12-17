@@ -32,6 +32,7 @@ import type { Order, OrderStatus } from './kds/types'
 import { AlertCircle } from 'lucide-react'
 import { DeliveryGoogleMap } from './pos/DeliveryGoogleMap'
 import ForgotPasswordModal from './pages/ForgotPasswordModal'
+import QrScanner from './components/QrScanner'
 
 const KOTTimer = ({ kot }: { kot: any }) => {
   const [timeLeft, setTimeLeft] = useState<string>('');
@@ -75,6 +76,9 @@ const USERS: any[] = [];
 function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
   const [phone, setPhone]       = useState('');
   const [password, setPassword] = useState('');
+  // Google Authenticator: shown only after the server says this account has it on.
+  const [totpCode, setTotpCode] = useState('');
+  const [needTotp, setNeedTotp] = useState(false);
   const [errors, setErrors]     = useState({ phone: false, password: false, invalid: false, msg: '' });
   const [loading, setLoading]   = useState(false);
   const [showTerminalLogin, setShowTerminalLogin] = useState(false);
@@ -92,9 +96,19 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
       const res = await fetch(BACKEND_URL + '/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-device-id': getDeviceId() },
-        body: JSON.stringify({ phone, pin: password })
+        body: JSON.stringify({ phone, pin: password, ...(needTotp && totpCode ? { totp_code: totpCode.trim() } : {}) })
       });
       const data = await res.json();
+
+      if (!res.ok && data?.code === 'TOTP_REQUIRED') {
+        setNeedTotp(true);
+        setErrors({ phone: false, password: false, invalid: true, msg: 'Enter the 6-digit code from your Google Authenticator app.' });
+        return;
+      }
+      if (!res.ok && data?.code === 'TOTP_INVALID') {
+        setErrors({ phone: false, password: false, invalid: true, msg: 'That authenticator code is not valid. Try again or use a recovery code.' });
+        return;
+      }
 
       if (res.ok && data.user) {
         if (data.access_token) {
@@ -176,6 +190,19 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
               <span style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: '#ff4d4f', fontSize: '1rem' }}>⚠</span>
             )}
           </div>
+
+          {needTotp && (
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              placeholder="Authenticator code"
+              value={totpCode}
+              onChange={e => setTotpCode(e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11))}
+              autoFocus
+              style={{ width: '100%', padding: '12px 14px', border: '1px solid #ddd', borderRadius: '8px', fontSize: '1rem', outline: 'none', color: '#333', boxSizing: 'border-box', letterSpacing: '0.3em', textAlign: 'center' }}
+            />
+          )}
 
           <div style={{ textAlign: 'right', marginTop: '-6px' }}>
             <button type="button" onClick={() => setShowForgot(true)} style={{ background: 'none', border: 'none', color: '#888', fontSize: '0.78rem', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>Forgot password?</button>
@@ -2395,6 +2422,14 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   // Cashier-chosen amount of the attached customer's points to redeem on
   // this order (partial, not all-or-nothing).
   const [pointsToRedeem, setPointsToRedeem] = useState<number>(0);
+  // Coupon / voucher (QR scan or typed). `total` is the SERVER-priced grand
+  // total for this exact cart (preview runs the same engine createOrder uses),
+  // so what is shown and charged can never drift apart.
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number; total: number } | null>(null);
+  const [couponInput, setCouponInput] = useState('');
+  const [couponError, setCouponError] = useState('');
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
   // Moved above the calculateOrderTotals call below, which reads
   // liveCustomer?.loyalty_points -- was previously declared further down,
   // which would be a temporal-dead-zone error at this new call site.
@@ -2418,7 +2453,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const {
     subTotal, promoDiscountAmount, bogoDiscountAmount, bundleDiscountAmount, giftDiscountAmount, afterPromo, discountAmount,
     loyaltyDiscount, itemLoyaltyDiscount, deliveryLoyaltyDiscount, pointsRedeemed,
-    totalDiscountAmount, afterDiscount, tax, deliveryFee, grandTotal, giftApplications
+    totalDiscountAmount, afterDiscount, tax, deliveryFee, grandTotal: grandTotalBeforeCoupon, giftApplications
   } = cartEngine.calculateOrderTotals(cart, activeCampaigns, currentUser?.store_id, discountPercent, taxRate, {
     isDelivery: orderType === 'Delivery',
     fee: branchSettings?.delivery_fee ?? 0,
@@ -2428,6 +2463,50 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     pointValue: (window as any).d4u_loyalty_point_value ?? 0,
     availablePoints: liveCustomer?.loyalty_points ?? 0,
   });
+
+  // An applied coupon replaces the locally computed total with the server's.
+  const grandTotal = appliedCoupon ? appliedCoupon.total : grandTotalBeforeCoupon;
+
+  // The coupon was priced against a specific cart / customer / points / order
+  // type: if any of those change, it must be re-applied (re-validated).
+  const cartSignature = JSON.stringify(cart.map((i: any) => [i.id, i.variant_id, i.qty, i.price]));
+  useEffect(() => {
+    if (appliedCoupon) { setAppliedCoupon(null); setCouponError('Cart changed — please apply the coupon again.'); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartSignature, pointsToRedeem, liveCustomer?.id, orderType]);
+
+  const applyCoupon = async (raw?: string) => {
+    const code = (raw ?? couponInput).trim();
+    if (!code) return;
+    if (cart.length === 0) { setCouponError('Add items to the cart first.'); return; }
+    if (!currentUser?.store_id) { setCouponError('No active branch for this session.'); return; }
+    setCouponBusy(true); setCouponError('');
+    try {
+      const res = await apiFetch('/coupons/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        auth: true,
+        body: JSON.stringify({
+          store_id: currentUser.store_id,
+          code,
+          order_source: orderType,
+          customer_id: liveCustomer?.id || undefined,
+          redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
+          items: cart.map((i: any) => ({ product_id: i.id, quantity: i.qty, price: i.price })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(Array.isArray(data?.message) ? data.message.join(', ') : data?.message || 'Could not apply this coupon.');
+      setAppliedCoupon({ code: data.code, discount: data.coupon_discount, total: data.total });
+      setCouponInput('');
+      setToast({ message: `Coupon ${data.code} applied: -Rs. ${Number(data.coupon_discount).toFixed(2)}`, type: 'success' });
+    } catch (e: any) {
+      setAppliedCoupon(null);
+      setCouponError(e?.message || 'Could not apply this coupon.');
+    } finally {
+      setCouponBusy(false);
+    }
+  };
 
   // CRM customer list -- was previously 3 hardcoded demo customers in a
   // local-only Dexie table (db.crmCustomers), completely disconnected from
@@ -5688,6 +5767,12 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       )}
 
       {/* PAYMENT MODAL */}
+      {showQrScanner && (
+        <QrScanner
+          onClose={() => setShowQrScanner(false)}
+          onResult={(text) => { setShowQrScanner(false); setCouponInput(text.toUpperCase()); applyCoupon(text); }}
+        />
+      )}
       {modalType === 'PAYMENT' && (
         <div className="modal-overlay" style={{ zIndex: 10001, background: 'rgba(15, 23, 42, 0.95)' }}>
           <div className="modal-content animate-slide-up" style={{ width: '450px', background: '#0f172a', border: '1px solid #1e293b', padding: '0', borderRadius: '8px', overflow: 'hidden' }}>
@@ -5760,6 +5845,40 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                   ) : null}
                 </div>
               )}
+              <div style={{ border: '1px solid #1e293b', borderRadius: '8px', padding: '15px', marginBottom: '25px', background: '#0f172a' }}>
+                <div style={{ color: '#fbbf24', fontSize: '0.85rem', fontWeight: 'bold', letterSpacing: '1px', marginBottom: '10px' }}>COUPON / VOUCHER</div>
+                {appliedCoupon ? (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                    <div>
+                      <div style={{ color: '#4edea3', fontWeight: 'bold', fontFamily: 'monospace' }}>{appliedCoupon.code}</div>
+                      <div style={{ color: '#94a3b8', fontSize: '0.8rem' }}>-Rs. {appliedCoupon.discount.toFixed(2)} applied</div>
+                    </div>
+                    <button onClick={() => { setAppliedCoupon(null); setCouponError(''); }} style={{ padding: '8px 14px', background: 'transparent', border: '1px solid #334155', borderRadius: '6px', color: '#94a3b8', cursor: 'pointer' }}>Remove</button>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', gap: '10px' }}>
+                      {/* A USB barcode/QR scanner types into this box and presses Enter, so it works with no extra setup. */}
+                      <input
+                        value={couponInput}
+                        onChange={(e) => { setCouponInput(e.target.value.toUpperCase()); setCouponError(''); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyCoupon(); } }}
+                        placeholder="Type or scan code (D4U-XXXX-XXXX)"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        style={{ flex: 1, minWidth: 0, padding: '10px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: 'white', fontSize: '0.9rem', fontFamily: 'monospace' }}
+                      />
+                      <button onClick={() => applyCoupon()} disabled={couponBusy || !couponInput.trim()} style={{ padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#4edea3', fontWeight: 'bold', cursor: 'pointer', opacity: couponBusy || !couponInput.trim() ? 0.5 : 1 }}>
+                        {couponBusy ? '...' : 'Apply'}
+                      </button>
+                      <button onClick={() => setShowQrScanner(true)} title="Scan QR with camera" style={{ padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#fbbf24', fontWeight: 'bold', cursor: 'pointer' }}>
+                        Scan QR
+                      </button>
+                    </div>
+                    {couponError && <div style={{ marginTop: '8px', color: '#fca5a5', fontSize: '0.8rem' }}>{couponError}</div>}
+                  </>
+                )}
+              </div>
               <div style={{ marginBottom: '25px' }}>
                 <div style={{ color: '#cbd5e1', fontSize: '0.9rem', fontWeight: 'bold', marginBottom: '10px', letterSpacing: '1px' }}>SELECT PAYMENT METHOD</div>
                 {orderType === 'Delivery' ? (
@@ -5864,6 +5983,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     // PosOrdersService.createOrder), so this can never over-redeem past
                     // what's actually usable regardless of what's sent here.
                     redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
+                    couponCode: appliedCoupon?.code,
                     items: cart.map(i => ({
                       product_id: i.id || 1,
                       variant_id: i.variant_id,
@@ -5911,6 +6031,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     // It will enter activeDeliveries when kitchen marks it READY.
 
                     if (pointsToRedeem > 0) setPointsToRedeem(0);
+                    setAppliedCoupon(null);
+                    setCouponError('');
                   } catch (e) {
                     console.error('API Error:', e);
                     setToast({ message: 'Error submitting order to backend, falling back to local.', type: 'error' });

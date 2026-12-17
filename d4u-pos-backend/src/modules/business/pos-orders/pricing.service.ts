@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SubscriptionService } from '../../core/subscription/subscription.service';
 import { CampaignResolverService } from './campaign-resolver.service';
 import { LOYALTY_POINT_VALUE } from '../customers/loyalty.constants';
+import { evaluateCoupon, normalizeCouponCode } from '../coupons/coupon.util';
 
 export interface CartLikeItem {
   product_id?: number;
@@ -230,6 +231,31 @@ export class PricingService {
       }
     }
 
+    // 5b. Redeemable coupons (QR scan / typed code). Applies only to lines that
+    // carry no campaign discount (same eligibility rule as loyalty points), so
+    // a coupon can never stack on top of a company promotion.
+    const eligibleForCoupon = items
+      .filter((item) => {
+        const itemId = item.product_id ?? item.id;
+        return itemId == null || !discountedProductIds.has(itemId);
+      })
+      .reduce((sum, item) => sum + item.price * item.quantity, 0);
+    let couponId: number | null = null;
+    let appliedCouponCode: string | null = null;
+    let couponDiscount = 0;
+    if (couponCode && !couponCode.toUpperCase().startsWith('CAMP-')) {
+      const store = await this.prisma.store.findUnique({ where: { id: store_id }, select: { brand_id: true } });
+      const code = normalizeCouponCode(couponCode);
+      const coupon = store
+        ? await this.prisma.coupon.findUnique({ where: { brand_id_code: { brand_id: store.brand_id, code } } })
+        : null;
+      if (!coupon) throw new BadRequestException('Invalid coupon code.');
+      couponDiscount = evaluateCoupon(coupon, eligibleForCoupon);
+      couponId = coupon.id;
+      appliedCouponCode = coupon.code;
+      appliedRules.push(`Coupon: ${coupon.code} (-Rs.${couponDiscount})`);
+    }
+
     // Tax % / delivery fee / loyalty rates are all per-branch settings
     // (CmsSettings), never hardcoded -- fetched once up front since the
     // loyalty redemption section below needs the configured point value and
@@ -265,7 +291,7 @@ export class PricingService {
     // reached on its own merits.
     let baseDeliveryFee = 0;
     if (orderType === 'DELIVERY') {
-      const preLoyaltyAfterDiscount = subtotal - totalDiscount;
+      const preLoyaltyAfterDiscount = subtotal - totalDiscount - couponDiscount;
       const freeThreshold = cmsSettings?.min_order_free_delivery ?? 0;
       const qualifiesForFreeDelivery = freeThreshold > 0 && preLoyaltyAfterDiscount >= freeThreshold;
       baseDeliveryFee = qualifiesForFreeDelivery ? 0 : cmsSettings?.delivery_fee ?? 0;
@@ -279,7 +305,7 @@ export class PricingService {
     if (loyaltyModuleEnabled && requestedPoints > 0 && customer_id) {
       const customer = await this.prisma.customer.findUnique({ where: { id: customer_id }, select: { loyalty_points: true } });
       const availablePoints = Math.min(requestedPoints, customer?.loyalty_points ?? 0);
-      const totalEligible = eligibleForLoyaltySubtotal + baseDeliveryFee;
+      const totalEligible = Math.max(0, eligibleForLoyaltySubtotal - couponDiscount) + baseDeliveryFee;
       const rawLoyaltyValue = Math.min(availablePoints * pointValue, totalEligible);
       // Round down to a whole-point amount -- what we charge must never
       // exceed what we later deduct from the ledger.
@@ -287,14 +313,14 @@ export class PricingService {
       loyaltyDiscount = Math.round(pointsRedeemed * pointValue * 100) / 100;
       // Split deterministically: items first, delivery fee absorbs whatever
       // is left over (capped by baseDeliveryFee via totalEligible above).
-      itemLoyaltyDiscount = Math.min(loyaltyDiscount, eligibleForLoyaltySubtotal);
+      itemLoyaltyDiscount = Math.min(loyaltyDiscount, Math.max(0, eligibleForLoyaltySubtotal - couponDiscount));
       deliveryLoyaltyDiscount = Math.round((loyaltyDiscount - itemLoyaltyDiscount) * 100) / 100;
     }
 
     // Loyalty discount reduces the taxable base exactly like a campaign
     // discount does -- one consistent formula for every discount type, not
     // a post-tax payment credit.
-    const afterDiscount = subtotal - totalDiscount - itemLoyaltyDiscount;
+    const afterDiscount = subtotal - totalDiscount - couponDiscount - itemLoyaltyDiscount;
     const tax = Math.round(afterDiscount * (taxPercent / 100) * 100) / 100;
 
     const deliveryFee = Math.max(0, Math.round((baseDeliveryFee - deliveryLoyaltyDiscount) * 100) / 100);
@@ -304,7 +330,10 @@ export class PricingService {
 
     return {
       subtotal,
-      discount: totalDiscount,
+      discount: totalDiscount + couponDiscount,
+      couponId,
+      couponCode: appliedCouponCode,
+      couponDiscount,
       tax,
       taxPercent,
       deliveryFee,

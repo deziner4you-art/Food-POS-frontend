@@ -68,7 +68,7 @@ describe('Auth controller - credential + session endpoints', () => {
 
   it('offline-credentials only serves the caller\'s own store', async () => {
     const svc: any = { getOfflineCredentials: jest.fn().mockResolvedValue([]) };
-    const ctrl = new AuthController(svc);
+    const ctrl = new AuthController(svc, {} as any);
     await expect(ctrl.getOfflineCredentials(9, { sub: 1, active_store_id: 3 })).rejects.toBeInstanceOf(ForbiddenException);
     expect(svc.getOfflineCredentials).not.toHaveBeenCalled();
     await ctrl.getOfflineCredentials(3, { sub: 1, active_store_id: 3 });

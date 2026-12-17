@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, MaxLength } from 'class-validator';
 
 export class LoginDto {
   @IsString()
@@ -8,4 +8,10 @@ export class LoginDto {
   @IsString()
   @IsNotEmpty()
   pin: string;
+
+  /** Google Authenticator code (or recovery code); only needed if the account has 2FA on. */
+  @IsString()
+  @IsOptional()
+  @MaxLength(20)
+  totp_code?: string;
 }

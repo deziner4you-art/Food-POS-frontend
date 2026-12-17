@@ -12,11 +12,12 @@ import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { Public, CurrentUser, RequirePermissions } from '../../../common/decorators';
 import { assertOwnStore } from '../../../common/utils/tenant.util';
 import { AuthService } from './auth.service';
-import { LoginDto, RefreshTokenDto, SelectWorkspaceDto, ForgotPasswordDto, ResetPasswordDto } from './dto';
+import { LoginDto, RefreshTokenDto, SelectWorkspaceDto, ForgotPasswordDto, ResetPasswordDto, TwoFactorCodeDto } from './dto';
+import { TwoFactorService } from './two-factor.service';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private authService: AuthService) {}
+  constructor(private authService: AuthService, private twoFactor: TwoFactorService) {}
 
   // ---------------------------------------------------------------
   // LOGIN — Rate limited. Public endpoint.
@@ -28,7 +29,7 @@ export class AuthController {
     @Body() body: LoginDto,
     @Headers('x-device-id') deviceId?: string,
   ) {
-    return this.authService.login(body.phone, body.pin, deviceId);
+    return this.authService.login(body.phone, body.pin, deviceId, body.totp_code);
   }
 
   // ---------------------------------------------------------------
@@ -47,7 +48,36 @@ export class AuthController {
   @Throttle({ default: { ttl: 15 * 60 * 1000, limit: 10 } })
   @Post('reset-password')
   async resetPassword(@Body() body: ResetPasswordDto) {
-    return this.authService.resetPasswordWithOtp(body.identifier, body.otp, body.new_pin);
+    if (body.totp_code) {
+      return this.authService.resetPasswordWithTotp(body.identifier, body.totp_code, body.new_pin);
+    }
+    return this.authService.resetPasswordWithOtp(body.identifier, body.otp as string, body.new_pin);
+  }
+
+  // ---------------------------------------------------------------
+  // GOOGLE AUTHENTICATOR (TOTP) — self-service for the logged-in user
+  // ---------------------------------------------------------------
+  @Get('2fa/status')
+  twoFactorStatus(@CurrentUser() user: any) {
+    return this.twoFactor.status(Number(user.sub));
+  }
+
+  @UseGuards(ThrottlerGuard)
+  @Post('2fa/setup')
+  twoFactorSetup(@CurrentUser() user: any) {
+    return this.twoFactor.beginSetup(Number(user.sub));
+  }
+
+  @UseGuards(ThrottlerGuard)
+  @Post('2fa/enable')
+  twoFactorEnable(@CurrentUser() user: any, @Body() body: TwoFactorCodeDto) {
+    return this.twoFactor.enable(Number(user.sub), body.code);
+  }
+
+  @UseGuards(ThrottlerGuard)
+  @Post('2fa/disable')
+  twoFactorDisable(@CurrentUser() user: any, @Body() body: TwoFactorCodeDto) {
+    return this.twoFactor.disable(Number(user.sub), body.code);
   }
 
   // ---------------------------------------------------------------

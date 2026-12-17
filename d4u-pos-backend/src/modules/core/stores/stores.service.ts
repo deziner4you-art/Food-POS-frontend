@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, UnauthorizedException, ForbiddenExceptio
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 import * as bcrypt from 'bcryptjs';
+import { TwoFactorService } from '../auth/two-factor.service';
 import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 
 @Injectable()
@@ -12,6 +13,11 @@ export class StoresService {
   // resolved from the DB. An authenticated non-Super-Admin only ever sees
   // their own brand; if that cannot be resolved the result is empty
   // (fail closed). No token at all keeps the pre-existing public behaviour.
+  /** Destructive platform actions need the Authenticator code when the actor has 2FA on. */
+  assertStepUp(userId: number | undefined, code?: string) {
+    return new TwoFactorService(this.prisma).assertStepUp(userId, code);
+  }
+
   async getAllBrands(user?: any) {
     const whereClause: any = { status: 'ACTIVE' };
     if (user) {

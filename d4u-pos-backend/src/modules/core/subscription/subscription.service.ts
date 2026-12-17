@@ -4,6 +4,7 @@ import { CreatePackageDto, OnboardClientDto } from './dto';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 import { ModuleKey, getMissingDependencies, normalizeModuleKey } from '../../../common/entitlements/module-registry';
 import * as bcrypt from 'bcryptjs';
+import { TwoFactorService } from '../auth/two-factor.service';
 import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 import { assertTenantBrandAccess } from '../../../common/utils/tenant.util';
 
@@ -285,6 +286,10 @@ export class SubscriptionService {
     if (!scope.isSuperAdmin) {
       throw new ForbiddenException('Only a Super Admin can perform this action.');
     }
+  }
+
+  assertStepUp(userId: number | undefined, code?: string) {
+    return new TwoFactorService(this.prisma).assertStepUp(userId, code);
   }
 
   /** A tenant may read only its own subscription. */

@@ -38,13 +38,15 @@ export class StoresController {
 
   @RequirePermissions('workspace.brands.delete')
   @Post('bulk-delete-brands')
-  bulkDeleteBrands(@Body() body: { brandIds: number[], password: string, reason: string }, @Req() req: any) {
+  async bulkDeleteBrands(@Body() body: { brandIds: number[], password: string, reason: string, totp_code?: string }, @Req() req: any) {
+    await this.storesService.assertStepUp(req.user.sub, body.totp_code);
     return this.storesService.bulkDeleteBrandsWithPassword(body.brandIds, req.user.sub, body.password, body.reason || 'User requested deletion');
   }
 
   @RequirePermissions('workspace.branches.delete')
   @Post('bulk-delete')
-  bulkDeleteStores(@Body() body: { storeIds: number[], password: string, reason: string }, @Req() req: any) {
+  async bulkDeleteStores(@Body() body: { storeIds: number[], password: string, reason: string, totp_code?: string }, @Req() req: any) {
+    await this.storesService.assertStepUp(req.user.sub, body.totp_code);
     return this.storesService.bulkDeleteStoresWithPassword(body.storeIds, req.user.sub, body.password, body.reason || 'User requested deletion');
   }
 

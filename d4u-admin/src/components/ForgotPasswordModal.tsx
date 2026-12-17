@@ -15,6 +15,8 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
   const [step, setStep] = useState<'request' | 'reset' | 'done'>('request');
   const [identifier, setIdentifier] = useState('');
   const [otp, setOtp] = useState('');
+  // Accounts with Google Authenticator can reset with an authenticator (or recovery) code instead of email.
+  const [useTotp, setUseTotp] = useState(false);
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [busy, setBusy] = useState(false);
@@ -54,7 +56,7 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
     if (newPin !== confirmPin) { setError('Passwords do not match.'); return; }
     setBusy(true);
     try {
-      const data = await post('/auth/reset-password', { identifier: identifier.trim(), otp: otp.trim(), new_pin: newPin });
+      const data = await post('/auth/reset-password', { identifier: identifier.trim(), ...(useTotp ? { totp_code: otp.trim() } : { otp: otp.trim() }), new_pin: newPin });
       setInfo(data.message);
       setStep('done');
     } catch (err: any) {
@@ -79,6 +81,7 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
             <input style={input} value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="Phone number or email" required autoFocus />
             {error && <p style={{ margin: 0, color: '#dc2626', fontSize: 13, textAlign: 'center' }}>{error}</p>}
             <button type="submit" style={btn} disabled={busy || !identifier.trim()}>{busy ? 'Sending…' : 'Send verification code'}</button>
+            <button type="button" style={link} disabled={busy || !identifier.trim()} onClick={() => { setError(''); setInfo(''); setUseTotp(true); setStep('reset'); }}>Use Google Authenticator instead</button>
             <p style={{ margin: 0, color: '#94a3b8', fontSize: 12, textAlign: 'center' }}>No email on your account? Ask your manager/admin to reset it.</p>
           </form>
         )}
@@ -86,12 +89,15 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
         {step === 'reset' && (
           <form onSubmit={resetPin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {info && <p style={{ margin: 0, color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: 8, fontSize: 12, textAlign: 'center' }}>{info}</p>}
-            <input style={{ ...input, letterSpacing: 8, textAlign: 'center', fontSize: 20 }} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" inputMode="numeric" required autoFocus />
+            {useTotp && <p style={{ margin: 0, color: '#475569', fontSize: 13, textAlign: 'center' }}>Enter the 6-digit code from your Google Authenticator app (or a recovery code).</p>}
+            <input style={{ ...input, letterSpacing: 8, textAlign: 'center', fontSize: 20 }} value={otp} onChange={e => setOtp(useTotp ? e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11) : e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder={useTotp ? '123456' : '000000'} inputMode={useTotp ? 'text' : 'numeric'} required autoFocus />
             <input style={input} type="password" value={newPin} onChange={e => setNewPin(e.target.value)} placeholder="New password / PIN" required />
             <input style={input} type="password" value={confirmPin} onChange={e => setConfirmPin(e.target.value)} placeholder="Confirm new password / PIN" required />
             {error && <p style={{ margin: 0, color: '#dc2626', fontSize: 13, textAlign: 'center' }}>{error}</p>}
-            <button type="submit" style={btn} disabled={busy || otp.length !== 6}>{busy ? 'Saving…' : 'Reset password'}</button>
-            <button type="button" style={link} onClick={() => sendCode()} disabled={busy}>Resend code</button>
+            <button type="submit" style={btn} disabled={busy || (useTotp ? otp.length < 6 : otp.length !== 6)}>{busy ? 'Saving…' : 'Reset password'}</button>
+            {useTotp
+              ? <button type="button" style={link} onClick={() => { setUseTotp(false); setOtp(''); setStep('request'); }} disabled={busy}>Use email code instead</button>
+              : <button type="button" style={link} onClick={() => sendCode()} disabled={busy}>Resend code</button>}
           </form>
         )}
 

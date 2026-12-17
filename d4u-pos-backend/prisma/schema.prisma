@@ -36,6 +36,7 @@ model Brand {
   MarketingCampaigns MarketingCampaign[]
   ScheduledDiscounts ScheduledDiscount[]
   subscription       Subscription?
+  coupons            Coupon[]
 
   userAssignments    UserAssignment[]
 }
@@ -239,6 +240,13 @@ model User {
   module_permissions Json? // Per-user module access: {pos, kds, rider, admin, website, ...}
   rider_details      Json? // Additional rider specific information
   createdAt          DateTime @default(now())
+
+  // Google Authenticator (TOTP, RFC 6238). Secret is AES-256-GCM encrypted at rest.
+  totp_secret          String?
+  totp_enabled         Boolean   @default(false)
+  totp_enabled_at      DateTime?
+  totp_last_step       Int? // last accepted 30s time-step; blocks code replay
+  totp_recovery_hashes Json? // sha256 of unused one-time recovery codes
 
   brand Brand? @relation(fields: [brand_id], references: [id])
   store Store? @relation(fields: [store_id], references: [id])
@@ -3223,4 +3231,47 @@ model OrderEventLog {
 
   @@index([orderId])
   @@index([storeId])
+}
+
+
+// Redeemable coupon. `code` is human readable (typeable) and is also exactly
+// what the QR code encodes, so QR scan and manual entry hit the same path.
+model Coupon {
+  id                  Int       @id @default(autoincrement())
+  brand_id            Int
+  code                String
+  title               String
+  discount_type       String    @default("PERCENT") // PERCENT | FIXED
+  discount_value      Float
+  max_discount_amount Float? // cap for PERCENT coupons
+  min_order_amount    Float     @default(0)
+  max_uses            Int       @default(1)
+  used_count          Int       @default(0)
+  valid_from          DateTime?
+  valid_until         DateTime?
+  status              String    @default("ACTIVE") // ACTIVE | DISABLED
+  created_by          Int?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  brand       Brand              @relation(fields: [brand_id], references: [id])
+  redemptions CouponRedemption[]
+
+  @@unique([brand_id, code])
+  @@index([brand_id, status])
+}
+
+model CouponRedemption {
+  id              Int      @id @default(autoincrement())
+  coupon_id       Int
+  order_id        Int?     @unique
+  online_order_id Int?     @unique
+  store_id        Int
+  redeemed_by     Int?
+  discount_amount Float
+  createdAt       DateTime @default(now())
+
+  coupon Coupon @relation(fields: [coupon_id], references: [id])
+
+  @@index([coupon_id])
 }

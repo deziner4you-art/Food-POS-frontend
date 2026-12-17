@@ -96,15 +96,18 @@ export class SubscriptionController {
   @Post(':id/renew')
   async renewSubscription(@Param('id') id: string, @Body() body: any, @Req() req: any) {
     await this.subscriptionService.assertSuperAdmin(req.user);
+    const { totp_code, ...payment } = body ?? {};
+    await this.subscriptionService.assertStepUp(req.user?.sub, totp_code);
     return this.subscriptionService.renewSubscription(+id, {
-      ...body,
+      ...payment,
       recorded_by: req.user?.sub,
     });
   }
 
   @Patch(':id/suspend')
-  async suspendSubscription(@Param('id') id: string, @Body() body: { reason: string }, @CurrentUser() user: any) {
+  async suspendSubscription(@Param('id') id: string, @Body() body: { reason: string; totp_code?: string }, @CurrentUser() user: any) {
     await this.subscriptionService.assertSuperAdmin(user);
-    return this.subscriptionService.suspendSubscription(+id, body);
+    await this.subscriptionService.assertStepUp(user?.sub, body?.totp_code);
+    return this.subscriptionService.suspendSubscription(+id, { reason: body.reason });
   }
 }
