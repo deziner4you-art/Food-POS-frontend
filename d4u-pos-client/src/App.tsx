@@ -2113,6 +2113,10 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       return;
     }
 
+    // Local (offline-first) KOT number. Declaration was lost in an earlier
+    // refactor, which made the KOT button throw "nextOrderId is not defined".
+    const nextOrderId = Math.floor(Math.random() * 100000);
+
     const newKot = {
       orderId: nextOrderId,
       type: orderType === 'Dine In' ? `Dine In (${tableNumber})` : orderType,
@@ -5880,9 +5884,12 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                   };
 
                   try {
-                    const res = await fetch(BACKEND_URL + '/pos-orders', {
+                    // auth: true attaches the Bearer token (raw fetch sent none,
+                    // so the backend answered "Authentication token is missing").
+                    const res = await apiFetch('/pos-orders', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
+                      auth: true,
                       body: JSON.stringify(payload)
                     });
                     const data = await res.json();

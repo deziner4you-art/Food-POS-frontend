@@ -4,6 +4,11 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
+import {
+  resolveCallerScope,
+  isRoleAssignableBy,
+  assertRoleAssignableBy,
+} from '../../../common/utils/caller-scope.util';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import * as bcrypt from 'bcryptjs';
 
@@ -33,11 +38,24 @@ export class UsersService {
     });
   }
 
-  async getRoles() {
-    return this.prisma.role.findMany({ orderBy: { id: 'asc' } });
+  // Only roles the caller is allowed to hand out (privilege-escalation guard).
+  async getRoles(caller: any) {
+    const scope = await resolveCallerScope(this.prisma, caller);
+    const roles = await this.prisma.role.findMany({ orderBy: { id: 'asc' } });
+    return roles.filter((r) => isRoleAssignableBy(r.name, scope));
   }
 
-  async createUser(data: {
+  // Server-side enforcement: hiding roles in the UI is not enough, a crafted
+  // POST/PATCH with role_id=3 (Super Admin) must be refused too.
+  private async assertCallerMayAssignRole(caller: any, roleId: number) {
+    const scope = await resolveCallerScope(this.prisma, caller);
+    if (scope.isSuperAdmin) return;
+    const role = await this.prisma.role.findUnique({ where: { id: roleId }, select: { name: true } });
+    if (!role) throw new BadRequestException(`Role #${roleId} not found.`);
+    assertRoleAssignableBy(role.name, scope);
+  }
+
+  async createUser(caller: any, data: {
     name: string;
     phone: string;
     pin: string;
@@ -65,6 +83,8 @@ export class UsersService {
       }
       data.role_id = riderRole.id;
     }
+
+    await this.assertCallerMayAssignRole(caller, data.role_id);
 
     const existing = await this.prisma.user.findUnique({
       where: { phone: data.phone },
@@ -114,6 +134,7 @@ export class UsersService {
   }
 
   async updateUser(
+    caller: any,
     id: number,
     data: {
       name?: string;
@@ -145,6 +166,15 @@ export class UsersService {
         });
       }
       data.role_id = riderRole.id;
+    }
+
+    // Neither promote someone into a privileged role, nor let a lower-tier
+    // caller modify an account that already holds one.
+    const callerScope = await resolveCallerScope(this.prisma, caller);
+    if (!callerScope.isSuperAdmin) {
+      const current = await this.prisma.role.findUnique({ where: { id: user.role_id }, select: { name: true } });
+      if (current) assertRoleAssignableBy(current.name, callerScope);
+      if (data.role_id !== undefined) await this.assertCallerMayAssignRole(caller, data.role_id);
     }
 
     const updateData: any = {};

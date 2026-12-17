@@ -1,3 +1,4 @@
+import { setMasterKey } from '../utils/masterKeyStore';
 import React, { useState } from 'react';
 import { useAdminContext } from '../context/AdminContext';
 import { Building2, Store, Plus, ChevronRight, CheckCircle2, Trash2, X, AlertCircle } from 'lucide-react';
@@ -74,7 +75,8 @@ export default function HQOverview() {
 
   const handleRecycleBinAccess = () => {
     if (recyclePin === 'MASTER_2026') {
-      sessionStorage.setItem('d4u_master_key', recyclePin);
+      setMasterKey(recyclePin);
+      setRecyclePin('');
       navigate('/recycle-bin');
     } else {
       setRecycleError('Invalid Master PIN');

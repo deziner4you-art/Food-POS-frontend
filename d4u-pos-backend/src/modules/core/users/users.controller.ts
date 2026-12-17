@@ -10,6 +10,7 @@ import {
   Query,
   UseInterceptors,
   UploadedFile,
+  Req,
 } from '@nestjs/common';
 import { RequirePermissions } from '../../../common/decorators';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -35,25 +36,26 @@ export class UsersController {
 
   @RequirePermissions('auth.users.read')
   @Get('roles')
-  getRoles() {
-    return this.usersService.getRoles();
+  getRoles(@Req() req: any) {
+    return this.usersService.getRoles(req.user);
   }
 
   @RequirePermissions('auth.users.create')
   @Post()
-  createUser(@Body() body: CreateUserDto) {
+  createUser(@Req() req: any, @Body() body: CreateUserDto) {
     console.log(`[NEW USER] ${body.name} → Store #${body.store_id || 'HQ'}`);
-    return this.usersService.createUser(body);
+    return this.usersService.createUser(req.user, body);
   }
 
   @RequirePermissions('auth.users.update')
   @Patch(':id')
   updateUser(
+    @Req() req: any,
     @Param('id', ParseIntPipe) id: number,
     @Body() body: UpdateUserDto,
   ) {
     console.log(`[UPDATE USER] #${id}`);
-    return this.usersService.updateUser(id, body);
+    return this.usersService.updateUser(req.user, id, body);
   }
 
   @RequirePermissions('auth.users.delete')

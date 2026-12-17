@@ -2,16 +2,25 @@ import { Injectable, NotFoundException, UnauthorizedException, ForbiddenExceptio
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { SystemRoles } from '../../../common/enums/roles.enum';
 import * as bcrypt from 'bcryptjs';
+import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 
 @Injectable()
 export class StoresService {
   constructor(private prisma: PrismaService) {}
 
-  async getAllBrands(tenantBrandId?: number) {
-    const whereClause = {
-      status: 'ACTIVE',
-      ...(tenantBrandId ? { id: tenantBrandId } : {}),
-    };
+  // `user` is the decoded JWT. The token has no role/brand_id, so scope is
+  // resolved from the DB. An authenticated non-Super-Admin only ever sees
+  // their own brand; if that cannot be resolved the result is empty
+  // (fail closed). No token at all keeps the pre-existing public behaviour.
+  async getAllBrands(user?: any) {
+    const whereClause: any = { status: 'ACTIVE' };
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      if (!scope.isSuperAdmin) {
+        if (!scope.brandId) return [];
+        whereClause.id = scope.brandId;
+      }
+    }
     return this.prisma.brand.findMany({
       where: whereClause,
       include: { stores: { where: { status: { in: ['ACTIVE', 'SUSPENDED', 'MAINTENANCE'] } } }, subscription: { include: { package: true } } },
@@ -21,8 +30,12 @@ export class StoresService {
 
   async getAllStores(user?: any) {
     const whereClause: any = { status: { in: ['ACTIVE', 'SUSPENDED', 'MAINTENANCE'] } };
-    if (user && user.brand_id && user.role !== SystemRoles.SUPER_ADMIN) {
-      whereClause.brand_id = user.brand_id;
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      if (!scope.isSuperAdmin) {
+        if (!scope.brandId) return [];
+        whereClause.brand_id = scope.brandId;
+      }
     }
     if (user && user.store_id) {
       whereClause.id = user.store_id;
@@ -60,8 +73,11 @@ export class StoresService {
       include: { brand: true },
     });
     if (!store) throw new NotFoundException(`Store #${id} not found`);
-    if (user && user.brand_id && user.role !== SystemRoles.SUPER_ADMIN && store.brand_id !== user.brand_id) {
-      throw new ForbiddenException(`Access to Store #${id} denied.`);
+    if (user) {
+      const scope = await resolveCallerScope(this.prisma, user);
+      if (!scope.isSuperAdmin && store.brand_id !== scope.brandId) {
+        throw new ForbiddenException(`Access to Store #${id} denied.`);
+      }
     }
     return store;
   }

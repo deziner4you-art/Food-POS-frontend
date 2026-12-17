@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Trash2, RotateCcw, Store, ArrowLeft, Building2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { getMasterKey, clearMasterKey } from '../utils/masterKeyStore';
 import { customAlert, customSuccess } from '../utils/alerts';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
@@ -16,7 +17,7 @@ export default function RecycleBin() {
   const [isRestoring, setIsRestoring] = useState(false);
   const [activeTab, setActiveTab] = useState<'brands' | 'stores'>('brands');
 
-  const masterKey = sessionStorage.getItem('d4u_master_key');
+  const masterKey = getMasterKey();
 
   const getHeaders = () => ({ 
     'Content-Type': 'application/json', 
@@ -98,7 +99,7 @@ export default function RecycleBin() {
           <div>
             <button 
               onClick={() => {
-                sessionStorage.removeItem('d4u_master_key');
+                clearMasterKey();
                 navigate('/saas'); // Or '/' depending on your route setup
               }}
               className="text-slate-500 hover:text-white font-bold flex items-center gap-2 mb-4 transition-colors"

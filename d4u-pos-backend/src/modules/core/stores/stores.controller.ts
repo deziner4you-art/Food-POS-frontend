@@ -75,8 +75,7 @@ export class StoresController {
   @RequirePermissions('workspace.brands.read')
   @Get('brands')
   getAllBrands(@Req() req: any) {
-    const tenantBrandId = req.user?.role === 'Super Admin' ? undefined : req.user?.brand_id;
-    return this.storesService.getAllBrands(tenantBrandId);
+    return this.storesService.getAllBrands(req.user);
   }
 
   @RequirePermissions('workspace.branches.read')
