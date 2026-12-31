@@ -9,6 +9,9 @@ import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { CustomerWebAuthService } from './customer-web-auth.service';
 
+// CI has no .env: the customer session needs a secret to sign with.
+process.env.JWT_SECRET ||= 'test-secret';
+
 describe('OnlineOrdersController', () => {
   let controller: OnlineOrdersController;
 
