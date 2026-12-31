@@ -9,6 +9,10 @@ export function saveCustomerSession(customer: unknown, token: string) {
   localStorage.setItem(TOKEN_KEY, token);
 }
 
+export function saveCustomerToken(token: string) {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
 export function clearCustomerSession() {
   localStorage.removeItem(USER_KEY);
   localStorage.removeItem(TOKEN_KEY);

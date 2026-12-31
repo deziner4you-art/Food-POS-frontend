@@ -4,6 +4,7 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { BACKEND_URL } from './hooks/useStoreData';
 import { customerHeaders } from './utils/customerSession';
+import { ChangePin } from './components/ChangePin';
 import BranchSelectorModal from './components/BranchSelectorModal';
 import { customSuccess, customAlert } from './utils/alerts';
 import PublicLayout, { type PublicOutletContext } from './routes/PublicLayout';
@@ -342,6 +343,7 @@ function AccountRoute() {
   }
 
   return (
+    <>
     <CustomerAccountPage
       userProfile={{
         name: loggedInUser.name,
@@ -364,6 +366,8 @@ function AccountRoute() {
       onQuickViewProduct={setQuickViewProduct}
       loyaltyTransactions={loyaltyTransactions}
     />
+    <ChangePin />
+    </>
   );
 }
 

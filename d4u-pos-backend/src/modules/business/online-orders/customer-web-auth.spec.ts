@@ -91,6 +91,17 @@ describe('website customer PIN', () => {
     await expect(auth.assertAccess(2, undefined, cashier)).rejects.toThrow(ForbiddenException);
   });
 
+  it('a customer changes their own PIN with the current one', async () => {
+    const mine: any = await auth.register('03003333333', 'New', '4321', 1);
+    expect(await auth.changePin(mine.token, '0000', '8765')).toMatchObject({ code: 'WRONG_PIN' });
+    const changed: any = await auth.changePin(mine.token, '4321', '8765');
+    expect(changed.success).toBe(true);
+    expect(await auth.customerFromToken(mine.token)).toBeNull();
+    expect(await auth.customerFromToken(changed.token)).toBe(mine.customer.id);
+    expect(await auth.login('03003333333', '8765', 1)).toMatchObject({ success: true });
+    await expect(auth.changePin(undefined, '8765', '1111')).rejects.toThrow(UnauthorizedException);
+  });
+
   it('a staff token is not a customer session', async () => {
     const staffToken = new JwtService().sign({ cid: 1, v: 1 }, { secret: process.env.JWT_SECRET });
     expect(await auth.customerFromToken(staffToken)).toBeNull();

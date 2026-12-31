@@ -1,6 +1,8 @@
 # Changelog (AI Team)
 
 | 2026-12-31 | Claude | Manager + owner-key discount, auto promotions, per-branch receipt details, printer function; counter cash now in expected cash; brand/branch checks on catalog, CMS, cash-flow, deal and product-request routes; owner details removed from public settings and campaign responses; product cost and tracking PII removed from public responses; website customer login now needs a PIN (second migration `20261231120000_customer_web_pin`); offline promo on variants/add-ons | backend, POS, admin | Sprint 30.27 in `AI_TEAM_PROGRESS.md`. Additive migration `20261231090000_discount_key_receipt_info` (deploy needs `prisma migrate deploy`). Not committed or deployed. |
+
+- Website customers can change their own PIN (`auth/change-pin`); older sessions end.
 | 2026-12-30 | Claude | Round 2: server-side pricing for POS cashier/waiter orders (sizes, add-ons, toppings), Chef KDS inventory read | backend, POS | See sprint 30.26 round 2 in `AI_TEAM_PROGRESS.md`. No DB migration. Not committed or deployed. |
 | 2026-12-30 | Claude | Remaining items + local browser test round (server-side website pricing, Chef KDS, waiter tablet, coupon release, stock and small fixes) | backend, POS, admin, rider, website | See sprint 30.26 in `AI_TEAM_PROGRESS.md`. No DB migration. Tested locally, not committed or deployed |
 

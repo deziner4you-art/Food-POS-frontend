@@ -94,6 +94,17 @@ export class OnlineOrdersController {
     return this.webAuth.register(body.phone, body.name, body.pin, brandId);
   }
 
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60 * 1000, limit: 30 } })
+  @Post('auth/change-pin')
+  changeWebPin(
+    @Body() body: { current_pin?: string; new_pin?: string },
+    @Headers('x-customer-token') token?: string,
+  ) {
+    return this.webAuth.changePin(token, body?.current_pin, body?.new_pin);
+  }
+
   // Branch staff give a customer their first PIN, or a new one if forgotten.
   @RequirePermissions('crm.customers.create')
   @Post('web-pin')

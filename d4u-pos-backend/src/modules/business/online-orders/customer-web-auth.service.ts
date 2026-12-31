@@ -51,18 +51,26 @@ export class CustomerWebAuthService {
     const record = await this.prisma.customerWebPin.findUnique({ where: { customer_id: customer.id } });
     if (!record) return { success: false, code: 'PIN_NOT_SET', message: PIN_NOT_SET_MESSAGE };
 
+    const refused = await this.checkPin(customer.id, record, pin);
+    if (refused) return refused;
+    return { success: true, customer, token: this.sign(customer.id, record.version) };
+  }
+
+  /** Null when the PIN is right; wrong tries are counted and lock the account. */
+  private async checkPin(customerId: number, record: { pinHash: string; lockedUntil: Date | null }, pin: unknown) {
     const locked = { success: false, code: 'LOCKED', message: `Too many wrong PINs. Try again in ${LOCK_MINUTES} minutes.` };
     if (record.lockedUntil && record.lockedUntil > new Date()) return locked;
 
     // Count the attempt before checking it, so parallel guesses cannot slip past the limit.
+    const where = { customer_id: customerId };
     const { failedAttempts } = await this.prisma.customerWebPin.update({
-      where: { customer_id: customer.id },
+      where,
       data: { failedAttempts: { increment: 1 } },
       select: { failedAttempts: true },
     });
     const lock = () =>
       this.prisma.customerWebPin.update({
-        where: { customer_id: customer.id },
+        where,
         data: { failedAttempts: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) },
       });
     if (failedAttempts > MAX_ATTEMPTS) return locked;
@@ -75,11 +83,28 @@ export class CustomerWebAuthService {
       return { success: false, code: 'WRONG_PIN', message: 'Wrong PIN.' };
     }
 
+    await this.prisma.customerWebPin.update({ where, data: { failedAttempts: 0, lockedUntil: null } });
+    return null;
+  }
+
+  /** The signed-in customer picks a new PIN; other devices are signed out. */
+  async changePin(token: unknown, currentPin: unknown, newPin: unknown) {
+    const customerId = await this.customerFromToken(token);
+    if (!customerId) throw new UnauthorizedException('Please sign in again.');
+    if (!PIN_FORMAT.test(String(newPin ?? ''))) {
+      return { success: false, code: 'BAD_PIN', message: 'Choose a PIN of 4 to 6 digits.' };
+    }
+    const record = await this.prisma.customerWebPin.findUnique({ where: { customer_id: customerId } });
+    if (!record) throw new UnauthorizedException('Please sign in again.');
+    const refused = await this.checkPin(customerId, record, currentPin);
+    if (refused) return refused;
+
+    const version = record.version + 1;
     await this.prisma.customerWebPin.update({
-      where: { customer_id: customer.id },
-      data: { failedAttempts: 0, lockedUntil: null },
+      where: { customer_id: customerId },
+      data: { pinHash: await bcrypt.hash(String(newPin), 10), version, setBy: null },
     });
-    return { success: true, customer, token: this.sign(customer.id, record.version) };
+    return { success: true, token: this.sign(customerId, version) };
   }
 
   /** New numbers only. A number we already know gets its PIN from the branch. */

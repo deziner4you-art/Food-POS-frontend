@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { io } from 'socket.io-client';
+import { ChangePin } from '../components/ChangePin';
 import { clearCustomerSession, customerHeaders, loadCustomer, saveCustomerSession } from '../utils/customerSession';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
@@ -1011,6 +1012,7 @@ export default function MobileMode({
             
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
               <h4 className="text-lg font-bold text-white mb-4">Past Orders</h4>
+              <ChangePin />
               {profileHistory.length === 0 ? (
                 <div className="text-center p-10 text-slate-500">No orders found.</div>
               ) : (
