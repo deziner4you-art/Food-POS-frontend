@@ -1,3 +1,4 @@
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CashFlowController } from './cash-flow.controller';
 import { CashFlowService } from './cash-flow.service';
@@ -9,7 +10,7 @@ describe('CashFlowController (POS, src/modules/business/cash-flow/)', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CashFlowController],
-      providers: [{ provide: CashFlowService, useValue: {} }],
+      providers: [{ provide: PrismaService, useValue: {} }, { provide: CashFlowService, useValue: {} }],
     }).compile();
 
     controller = module.get<CashFlowController>(CashFlowController);

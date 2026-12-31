@@ -3,6 +3,7 @@ import type { Category, CategoryGroup, CartItem, CustomerProfile, HeroSlide, Pro
 import { BACKEND_URL, useStoreData, useStores } from '../hooks/useStoreData';
 import { getProductDiscount } from '../utils/campaignDiscount';
 import { isOrderTerminal } from '../utils/orderStatusMapper';
+import { clearCustomerSession, customerHeaders, loadCustomer, saveCustomerSession } from '../utils/customerSession';
 
 // Maps D4U's real catalog/banner/campaign shapes onto Stitch's UI-facing
 // Product/Category/HeroSlide/Promotion types. This is a display-shape
@@ -131,7 +132,7 @@ interface StoreContextValue {
   setRedeemPoints: (value: boolean) => void;
 
   loggedInUser: CustomerProfile | null;
-  loginOrRegister: (phone: string, name?: string) => Promise<{ success: boolean; needsName?: boolean; message?: string }>;
+  loginOrRegister: (phone: string, pin: string, name?: string) => Promise<{ success: boolean; needsName?: boolean; message?: string }>;
   logout: () => void;
   addAddress: (label: string, address: string, isDefault?: boolean) => Promise<{ success: boolean; message?: string }>;
   updateAddress: (id: number, patch: { label?: string; address?: string; is_default?: boolean }) => Promise<{ success: boolean; message?: string }>;
@@ -162,10 +163,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
   const [redeemPoints, setRedeemPoints] = useState(false);
   const { foodItems, banners, campaigns, settings, categoryMeta, orderUpdate, riderPosition } = useStoreData(storeId);
 
-  const [loggedInUser, setLoggedInUser] = useState<CustomerProfile | null>(() => {
-    const saved = localStorage.getItem('d4u_web_user');
-    return saved ? JSON.parse(saved) : null;
-  });
+  const [loggedInUser, setLoggedInUser] = useState<CustomerProfile | null>(() => loadCustomer<CustomerProfile>());
 
   const [activeOrder, setActiveOrderState] = useState<any>(() => {
     try {
@@ -255,7 +253,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
   useEffect(() => {
     if (!loggedInUser) return;
     let cancelled = false;
-    fetch(`${BACKEND_URL}/online-orders/favorites/${loggedInUser.id}`)
+    fetch(`${BACKEND_URL}/online-orders/favorites/${loggedInUser.id}`, { headers: customerHeaders() })
       .then((res) => (res.ok ? res.json() : []))
       .then(async (remoteIds: number[]) => {
         if (cancelled) return;
@@ -268,7 +266,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
           try {
             await fetch(`${BACKEND_URL}/online-orders/favorites/toggle`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: customerHeaders({ 'Content-Type': 'application/json' }),
               body: JSON.stringify({ customer_id: loggedInUser.id, product_id: Number(id) }),
             });
           } catch {
@@ -298,7 +296,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
     }
     fetch(`${BACKEND_URL}/online-orders/favorites/toggle`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: customerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ customer_id: loggedInUser.id, product_id: Number(productId) }),
     }).catch(() => {
       // Revert the optimistic update on network failure.
@@ -375,7 +373,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
 
   const clearCart = () => { setCart([]); setRedeemPoints(false); };
 
-  const loginOrRegister = async (phone: string, name?: string) => {
+  const loginOrRegister = async (phone: string, pin: string, name?: string) => {
     try {
       const endpoint = name ? 'auth/register' : 'auth/login';
       // webRegister already accepts an optional store_id and resolves it to
@@ -387,16 +385,16 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
       const res = await fetch(`${BACKEND_URL}/online-orders/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(name ? { phone, name, store_id: storeId } : { phone, store_id: storeId }),
+        body: JSON.stringify(name ? { phone, pin, name, store_id: storeId } : { phone, pin, store_id: storeId }),
       });
       const data = await res.json();
       if (data.success) {
         setLoggedInUser(data.customer);
-        localStorage.setItem('d4u_web_user', JSON.stringify(data.customer));
+        saveCustomerSession(data.customer, data.token);
         return { success: true };
       }
-      if (!name) return { success: false, needsName: true };
-      return { success: false, message: data.message || 'Registration failed' };
+      if (!name && data.code === 'NOT_FOUND') return { success: false, needsName: true };
+      return { success: false, message: data.message || 'Sign in failed' };
     } catch (err: any) {
       return { success: false, message: err.message || 'Network error' };
     }
@@ -404,7 +402,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
 
   const logout = () => {
     setLoggedInUser(null);
-    localStorage.removeItem('d4u_web_user');
+    clearCustomerSession();
     // Without this, favoriteProductIds keeps holding this account's full
     // backend wishlist in memory after logout (it's only ever written back
     // to localStorage while logged OUT -- see toggleFavorite). The next
@@ -433,7 +431,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
     try {
       const res = await fetch(`${BACKEND_URL}/online-orders/addresses`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: customerHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ customer_id: loggedInUser.id, label, address, is_default: isDefault }),
       });
       if (!res.ok) return { success: false, message: 'Could not save address' };
@@ -453,7 +451,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
     try {
       const res = await fetch(`${BACKEND_URL}/online-orders/addresses/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: customerHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ customer_id: loggedInUser.id, ...patch }),
       });
       if (!res.ok) return { success: false, message: 'Could not update address' };
@@ -471,7 +469,7 @@ export function StoreProvider({ children, kioskMode = false }: { children: React
   const deleteAddress = async (id: number) => {
     if (!loggedInUser) return { success: false, message: 'Not logged in' };
     try {
-      const res = await fetch(`${BACKEND_URL}/online-orders/addresses/${id}?customer_id=${loggedInUser.id}`, { method: 'DELETE' });
+      const res = await fetch(`${BACKEND_URL}/online-orders/addresses/${id}?customer_id=${loggedInUser.id}`, { method: 'DELETE', headers: customerHeaders() });
       if (!res.ok) return { success: false, message: 'Could not delete address' };
       const addresses = (loggedInUser.addresses || []).filter((a) => a.id !== id);
       persistLoggedInUser({ ...loggedInUser, addresses });

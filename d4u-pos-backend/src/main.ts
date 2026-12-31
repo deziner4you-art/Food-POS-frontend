@@ -9,6 +9,9 @@ import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Behind nginx on the same host/network: take the client IP from X-Forwarded-For,
+  // so rate limits are per visitor instead of shared by everyone.
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
   app.enableCors({ origin: ['https://pos.deziner4you.com', 'http://localhost:5173', 'http://localhost:5174', 'http://localhost:5300', 'http://localhost:5301', 'http://localhost:5200', 'http://localhost:3000'] });
 
   app.useGlobalPipes(

@@ -2,6 +2,20 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 
+// GET /cms/settings is public, so only these store / brand columns leave the
+// server: never owner contact details or internal status history. A whitelist,
+// so a column added to either table later stays private by default.
+const PUBLIC_RELATIONS = {
+  brand: { select: { id: true, name: true, currency: true, vat_percentage: true } },
+  store: {
+    select: {
+      id: true, brand_id: true, name: true, location: true, address: true, map_pin: true,
+      website: true, email: true, landline: true, whatsapp: true, is_online: true,
+      vat_percentage: true, status: true,
+    },
+  },
+};
+
 @Injectable()
 export class CmsService {
   constructor(private prisma: PrismaService) {}
@@ -126,7 +140,7 @@ export class CmsService {
 
     let settings = await this.prisma.cmsSettings.findFirst({
       where: { store_id: normalizedStoreId },
-      include: { brand: true, store: true },
+      include: PUBLIC_RELATIONS,
     });
 
     // Auto-create default settings if they don't exist
@@ -140,7 +154,7 @@ export class CmsService {
         // this field existed, so a brand-new branch doesn't silently start
         // at 0% tax until someone happens to open its settings.
         data: { brand_id: store.brand_id, store_id: normalizedStoreId, siteTitle: 'D4U Restaurant', tax_percentage: 10 },
-        include: { brand: true, store: true },
+        include: PUBLIC_RELATIONS,
       });
     }
 
@@ -151,7 +165,7 @@ export class CmsService {
     // below, nothing further needed.
     // inventoryUnlockPinHash is never sent to any client, public or admin —
     // only whether one is currently set.
-    const { inventoryUnlockPinHash, ...safeSettings } = settings as any;
+    const { inventoryUnlockPinHash, discountKeyHash, ...safeSettings } = settings as any;
     return {
       ...safeSettings,
       hasInventoryUnlockPin: !!inventoryUnlockPinHash,
@@ -160,7 +174,7 @@ export class CmsService {
 
   async updateSettings(store_id: number, data: any) {
     const existing = await this.getSettings(store_id);
-    return this.prisma.cmsSettings.update({
+    const updated: any = await this.prisma.cmsSettings.update({
       where: { id: existing.id },
       data: {
         siteTitle: data.siteTitle,
@@ -194,6 +208,9 @@ export class CmsService {
           : undefined,
       },
     });
+    // Secrets never leave the server, not even in the save response.
+    const { inventoryUnlockPinHash, discountKeyHash, ...safe } = updated ?? {};
+    return safe;
   }
 
   /** Verifies a KDS Inventory Unlock PIN for a branch — never returns the hash or PIN itself. */

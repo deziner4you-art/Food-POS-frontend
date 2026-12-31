@@ -24,6 +24,8 @@ interface AdminContextType {
   setActiveBrandId: (id: number | null) => void;
   branches: Store[];
   brands: Brand[];
+  /** False until the first brands request has finished (success or failure). */
+  brandsLoaded: boolean;
   isBranchEntered: boolean;
   setIsBranchEntered: (value: boolean) => void;
   dirtyModules: Record<string, boolean>;
@@ -50,6 +52,7 @@ const AdminContext = createContext<AdminContextType | undefined>(undefined);
 export function AdminProvider({ children }: { children: React.ReactNode }) {
   const [branches, setBranches] = useState<Store[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
+  const [brandsLoaded, setBrandsLoaded] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState<number | null>(() => {
     return Number(sessionStorage.getItem('adminSelectedBranchId')) || null;
   });
@@ -140,6 +143,8 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
         setBranches(Array.isArray(branchesData) ? branchesData : []);
       } catch (error) {
         console.error(error);
+      } finally {
+        setBrandsLoaded(true);
       }
     };
 
@@ -178,7 +183,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
     <AdminContext.Provider value={{ 
       selectedBranchId, setSelectedBranchId, 
       activeBrandId, setActiveBrandId, 
-      branches, brands, 
+      branches, brands, brandsLoaded,
       isBranchEntered, setIsBranchEntered,
       dirtyModules,
       setModuleDirty,

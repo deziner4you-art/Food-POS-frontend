@@ -12,7 +12,6 @@ export default function SetupWizard() {
   const [loading, setLoading] = useState(false);
   const [setupDone, setSetupDone] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [lastActionTime, setLastActionTime] = useState(0);
   
   const [packages, setPackages] = useState<any[]>([]);
   const [selectedPackageId, setSelectedPackageId] = useState<number | null>(null);
@@ -48,9 +47,7 @@ export default function SetupWizard() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (Date.now() - lastActionTime < 800) {
-      return; 
-    }
+    if (loading) return;
     
     // Validation before going to next step
     if (setupType === 'NEW_BRANCH' && step === 1) {
@@ -71,7 +68,6 @@ export default function SetupWizard() {
       if (step < 3) {
         setErrorMsg('');
         setStep(step + 1);
-        setLastActionTime(Date.now());
         return;
       }
     }
@@ -404,7 +400,7 @@ export default function SetupWizard() {
                       <input 
                         required
                         type="text" 
-                        value={formData.admin_name}
+                        autoComplete="off" value={formData.admin_name}
                         onChange={e => setFormData({...formData, admin_name: e.target.value})}
                         placeholder="John Doe"
                         className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-white focus:border-blue-500 outline-none"
@@ -415,7 +411,7 @@ export default function SetupWizard() {
                       <input 
                         required
                         type="text" 
-                        value={formData.admin_phone}
+                        autoComplete="off" value={formData.admin_phone}
                         onChange={e => setFormData({...formData, admin_phone: e.target.value})}
                         placeholder="03000000000"
                         className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-white focus:border-blue-500 outline-none"
@@ -425,7 +421,7 @@ export default function SetupWizard() {
                       <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Secure PIN / Password</label>
                       <input 
                         required
-                        type="password" 
+                        type="password" autoComplete="new-password" 
                         value={formData.admin_password}
                         onChange={e => setFormData({...formData, admin_password: e.target.value})}
                         placeholder="****"
@@ -477,7 +473,9 @@ export default function SetupWizard() {
                       Back
                     </button>
                     <button type="submit" disabled={loading} className={`flex items-center gap-2 px-8 py-3 bg-[#4edea3] hover:bg-[#4edea3]/90 text-slate-900 rounded-xl font-black transition-all shadow-lg shadow-[#4edea3]/20 disabled:opacity-50 ${setupType === 'NEW_BRANCH' ? 'mt-4' : ''}`}>
-                      {loading ? 'Processing...' : 'Complete Setup & Deploy'} <ShieldCheck size={18} />
+                      {setupType === 'NEW_BRAND' && step < 3
+                        ? <>Next <ChevronRight size={18} /></>
+                        : <>{loading ? 'Processing...' : 'Complete Setup & Deploy'} <ShieldCheck size={18} /></>}
                     </button>
                   </>
                 )}

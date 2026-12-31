@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { StoresController } from './stores.controller';
 import { StoresService } from './stores.service';
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { PERMISSIONS_KEY } from '../../../common/decorators/permissions.decorator';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
 
@@ -11,7 +12,7 @@ describe('StoresController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [StoresController],
-      providers: [{ provide: StoresService, useValue: {} }],
+      providers: [{ provide: StoresService, useValue: {} }, { provide: PrismaService, useValue: {} }],
     })
       .overrideGuard(ThrottlerGuard)
       .useValue({ canActivate: () => true })

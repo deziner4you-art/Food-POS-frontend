@@ -8,7 +8,9 @@ export class BusinessDayController {
   constructor(private readonly service: BusinessDayService) {}
 
   // GET /business-day/current?store_id=1 — آج کا Open Day
-  @RequirePermissions('pos.business_day.read')
+  // Either permission is enough: the Kitchen Display needs the open day to scope
+  // its tickets, and Chef accounts only hold kitchen.tickets.read.
+  @RequirePermissions('pos.business_day.read', 'kitchen.tickets.read')
   @Get('current')
   getCurrentDay(@Query('store_id') store_id: string) {
     if (!store_id) return { error: 'store_id is required' };

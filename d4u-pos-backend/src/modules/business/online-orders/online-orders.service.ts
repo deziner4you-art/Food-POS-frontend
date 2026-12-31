@@ -1,10 +1,12 @@
-import { consumeCoupon } from '../coupons/coupon.util';
+import { priceFromCatalog } from '../../../common/utils/catalog-price.util';
+import { consumeCoupon, releaseCoupon } from '../coupons/coupon.util';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AppGateway } from '../../../app.gateway';
 import { PricingService } from '../pos-orders/pricing.service';
 import { CustomersService } from '../customers/customers.service';
+import { InventoryService } from '../inventory/inventory.service';
 import { normalizePhone } from '../../../common/utils/phone.util';
 import { formatOnlineOrderForRider } from '../../../common/utils/delivery-identity.util';
 
@@ -15,7 +17,47 @@ export class OnlineOrdersService {
     private gateway: AppGateway,
     private pricing: PricingService,
     private customers: CustomersService,
+    private inventory: InventoryService,
   ) {}
+
+  private priceFromCatalog(storeId: number, brandId: number, items: any) {
+    return priceFromCatalog(this.prisma, storeId, brandId, items, {
+      requireSellable: true,
+      keepHigherClientPrice: 'modifiers',
+    });
+  }
+
+  // Website checkout "Apply coupon". Runs the same pricing engine createOrder
+  // uses and writes nothing: the coupon is only consumed when the order is placed.
+  async previewCoupon(body: any) {
+    const storeId = Number(body?.store_id);
+    if (!Number.isInteger(storeId) || storeId <= 0) throw new BadRequestException('A valid store_id is required.');
+    const code = String(body?.code ?? '').trim();
+    if (!code || code.length > 100) throw new BadRequestException('Enter a coupon code.');
+    const store = await this.prisma.store.findUnique({ where: { id: storeId }, select: { brand_id: true } });
+    if (!store) throw new BadRequestException(`Store #${storeId} not found.`);
+    const result = await this.pricing.calculatePricing({
+      channel: 'web',
+      store_id: storeId,
+      items: await this.priceFromCatalog(storeId, store.brand_id, body.items),
+      couponCode: code,
+      orderType: String(body.order_type || '').toUpperCase() === 'DELIVERY' ? 'DELIVERY' : 'OTHER',
+      customer_id: body.customer_id ? Number(body.customer_id) : undefined,
+      pointsToRedeem: body.redeem_points ? Number(body.redeem_points) : undefined,
+    });
+    if (!result.couponId) throw new BadRequestException('Invalid coupon code.');
+    return {
+      valid: true,
+      code: result.couponCode,
+      subtotal: result.subtotal,
+      coupon_discount: result.couponDiscount,
+      promo_discount: result.discount - result.couponDiscount,
+      loyalty_discount: result.loyaltyDiscount,
+      tax: result.tax,
+      delivery_fee: result.deliveryFee,
+      total: result.total,
+    };
+  }
 
   async createOrder(body: any) {
     // Sprint 28.9: no hardcoded branch — a missing store_id must fail loudly,
@@ -27,7 +69,11 @@ export class OnlineOrdersService {
     const storeId = Number(body.store_id);
     const store = await this.prisma.store.findUnique({ where: { id: storeId }, select: { brand_id: true } });
     if (!store) throw new BadRequestException(`Store #${storeId} not found.`);
-    let parsedItems = typeof body.items === 'string' ? JSON.parse(body.items) : body.items;
+    const parsedItems = await this.priceFromCatalog(
+      storeId,
+      store.brand_id,
+      typeof body.items === 'string' ? JSON.parse(body.items) : body.items,
+    );
     // Same normalized identity Customer.phone lookups use everywhere else
     // (customers.service.ts) -- website and POS both capture phone via a
     // free-text input with no enforced format, so without this the same
@@ -66,6 +112,7 @@ export class OnlineOrdersService {
 
     const orderType = (body.order_type || 'DELIVERY').toUpperCase();
     const pricingResult = await this.pricing.calculatePricing({
+      channel: 'web',
       store_id: storeId,
       items: parsedItems,
       couponCode: body.couponCode,
@@ -292,7 +339,22 @@ export class OnlineOrdersService {
     }
 
     if (!order) throw new NotFoundException('Order not found');
-    return order;
+
+    // Public, and order numbers / phone numbers are guessable: progress only,
+    // never the phone, address or notes, and just the first name.
+    const {
+      id, store_id, status, kdsStatus, type, source, items, totalAmount, tax_amount, delivery_fee,
+      loyalty_discount, paymentMethod, prepTimeMinutes, estimatedReadyAt, timePlaced, createdAt,
+      riderAssigned, claimedByRiderName, feedback,
+    } = order;
+    return {
+      id, store_id, status, kdsStatus, type, source, items, totalAmount, tax_amount, delivery_fee,
+      loyalty_discount, paymentMethod, prepTimeMinutes, estimatedReadyAt, timePlaced, createdAt,
+      riderAssigned, claimedByRiderName, feedback,
+      customer: String(order.customer ?? '').trim().split(/\s+/)[0],
+      // The website only checks whether a delivery is under way.
+      delivery: order.delivery ? true : null,
+    };
   }
 
   /**
@@ -637,6 +699,17 @@ export class OnlineOrdersService {
         updated = txResult.onlineOrder;
         kitchenOrder = txResult.order;
       } else {
+        // Two settle requests arriving together both read the old status; only
+        // the one that wins this claim may book the sale, cash and stock.
+        if (updateData.status === 'SETTLED') {
+          const claim = await this.prisma.onlineOrder.updateMany({
+            where: { id, status: existingOrder.status },
+            data: { status: 'SETTLED' },
+          });
+          if (claim.count === 0) {
+            throw new BadRequestException(`Order #${id} has already been settled.`);
+          }
+        }
         updated = await this.prisma.onlineOrder.update({
           where: { id },
           data: updateData,
@@ -656,6 +729,10 @@ export class OnlineOrdersService {
             }
           });
         }
+      }
+
+      if (updateData.status === 'CANCELLED' || updateData.status === 'VOIDED') {
+        await releaseCoupon(this.prisma, { onlineOrderId: id });
       }
 
       if (kitchenOrder) {
@@ -679,56 +756,15 @@ export class OnlineOrdersService {
         );
       }
 
-      // Recipe Stock Deduction Logic
+      // Settlement: book the POS sale, then take recipe stock.
       if (
-        (data.status === 'SETTLED' || data.status === 'PAID') &&
+        updateData.status === 'SETTLED' &&
         existingOrder.status !== 'SETTLED' &&
         existingOrder.status !== 'PAID'
       ) {
-        try {
-          const itemsArr = JSON.parse(updated.items);
-          for (const item of itemsArr) {
-            // Prefer the product id the storefront sends (names can be renamed or duplicated);
-            // fall back to the name only for legacy carts that carry no usable id.
-            const itemProductId = Number.parseInt(String(item.id ?? item.product_id ?? ''), 10);
-            let product = Number.isInteger(itemProductId) && itemProductId > 0
-              ? await this.prisma.product.findFirst({
-                  where: { id: itemProductId, store_id: updated.store_id },
-                  include: { recipe: { include: { ingredients: true } } },
-                })
-              : null;
-            if (!product && item.name) {
-              product = await this.prisma.product.findFirst({
-                where: { store_id: updated.store_id, name: item.name },
-                include: { recipe: { include: { ingredients: true } } },
-              });
-            }
-
-            if (product && product.recipe && product.recipe.ingredients.length > 0) {
-              for (const recipeItem of product.recipe.ingredients) {
-                const qtyToDeduct = recipeItem.quantity * (item.qty || 1);
-
-                await this.prisma.inventoryItem.update({
-                  where: { id: recipeItem.inventory_id },
-                  data: { quantity: { decrement: qtyToDeduct } },
-                });
-
-                // Log the deduction
-                await this.prisma.inventoryTransactionLog.create({
-                  data: {
-                    inventory_id: recipeItem.inventory_id,
-                    operation: 'SUBTRACT',
-                    amount: qtyToDeduct,
-                    reason: `Order #${updated.id} settled`,
-                    changed_by: 0, // System
-                  },
-                });
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`[STOCK DEDUCTION ERROR] Order #${id}:`, e);
-        }
+        // Stock is taken through InventoryService.deductForOrder below, which
+        // cuts at most once per POS order.
+        let stockOrderId: number | null = updated.posOrderId ?? null;
 
         // ==========================================
         // CREATE POS ORDER & MAP TO OLD BUSINESS DAY
@@ -789,7 +825,7 @@ export class OnlineOrdersService {
               });
             } else {
               // Create the official POS Order
-              await this.prisma.order.create({
+              const posOrder = await this.prisma.order.create({
                 data: {
                   store_id: updated.store_id,
                   business_day_id: targetDay.id,
@@ -804,14 +840,15 @@ export class OnlineOrdersService {
                   delivery_address: updated.customerAddress,
                   items: {
                     create: itemsArr.map((i: any) => ({
-                      product_id: parseInt(i.id) || 0,
-                      quantity: i.qty || 1,
+                      product_id: parseInt(i.product_id ?? i.id) || 0,
+                      quantity: i.quantity ?? i.qty ?? 1,
                       price: parseFloat(i.price) || 0,
                       special_inst: i.special_inst || '',
                     })),
                   },
                 },
               });
+              stockOrderId = posOrder?.id ?? null;
             }
 
             // Website cash/COD sales must enter the same cash ledger as POS
@@ -856,6 +893,10 @@ export class OnlineOrdersService {
           }
         } catch (e) {
           console.error(`[POS ORDER CREATION ERROR] Order #${id}:`, e);
+        }
+
+        if (stockOrderId) {
+          await this.inventory.deductForOrder(stockOrderId);
         }
       }
 

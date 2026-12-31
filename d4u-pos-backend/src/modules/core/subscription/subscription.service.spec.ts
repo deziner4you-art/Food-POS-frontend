@@ -31,6 +31,37 @@ describe('SubscriptionService', () => {
     expect(service).toBeDefined();
   });
 
+  describe('onboardClient owner role', () => {
+    const dto: any = {
+      is_existing_brand: false,
+      brand_name: 'New Brand',
+      store_location: 'Main',
+      package_id: 1,
+      admin_user: { name: 'Owner', phone: '03001234567', password: 'secret123' },
+    };
+
+    beforeEach(() => {
+      prisma.user = { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) };
+      prisma.package = { findUnique: jest.fn().mockResolvedValue({ id: 1, currency: 'PKR', billing_cycle: 'MONTHLY', monthly_rental: 1 }) };
+      prisma.brand = { create: jest.fn().mockResolvedValue({ id: 5 }) };
+      prisma.store = { create: jest.fn().mockResolvedValue({ id: 9 }) };
+      prisma.subscription = { create: jest.fn().mockResolvedValue({}) };
+    });
+
+    it('gives the new admin the Brand Owner role, looked up by name', async () => {
+      prisma.role = { findFirst: jest.fn().mockResolvedValue({ id: 12 }) };
+      await service.onboardClient(dto);
+      expect(prisma.role.findFirst).toHaveBeenCalledWith({ where: { name: 'Brand Owner' } });
+      expect(prisma.user.create.mock.calls[0][0].data.role_id).toBe(12);
+    });
+
+    it('creates nothing when no owner role exists', async () => {
+      prisma.role = { findFirst: jest.fn().mockResolvedValue(null) };
+      await expect(service.onboardClient(dto)).rejects.toThrow(BadRequestException);
+      expect(prisma.brand.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('saveBulkPricing', () => {
     it('rejects missing or empty currency', async () => {
       await expect(service.saveBulkPricing('', [{ module_key: 'BASE_POS', price_monthly: 100 }]))

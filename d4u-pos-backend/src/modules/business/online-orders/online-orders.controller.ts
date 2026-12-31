@@ -8,7 +8,12 @@ import {
   Param,
   Query,
   BadRequestException,
+  UseGuards,
+  Headers,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { CustomerWebAuthService } from './customer-web-auth.service';
+import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { RequirePermissions, Public, CurrentUser } from '../../../common/decorators';
 import { OnlineOrdersService } from './online-orders.service';
 import { CustomerAddressesService } from '../customer-addresses/customer-addresses.service';
@@ -28,6 +33,7 @@ export class OnlineOrdersController {
     private readonly service: OnlineOrdersService,
     private readonly addresses: CustomerAddressesService,
     private readonly favorites: CustomerFavoritesService,
+    private readonly webAuth: CustomerWebAuthService,
   ) {}
 
   // activeOnly=true additionally returns orders past PENDING (accepted,
@@ -71,52 +77,43 @@ export class OnlineOrdersController {
   }
 
   @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60 * 1000, limit: 30 } })
   @Post('auth/login')
-  async webLogin(@Body() body: { phone: string; store_id?: number }) {
+  async webLogin(@Body() body: { phone: string; pin?: string; store_id?: number }) {
     const { brandId } = await this.resolveStoreBrand(body.store_id);
-    const customer = await this.service['prisma'].customer.findFirst({
-      where: { phone: normalizePhone(body.phone), brand_id: brandId },
-      include: { addresses: { orderBy: [{ is_default: 'desc' }, { id: 'asc' }] } },
-    });
-    if (!customer) {
-      return { success: false, message: 'Customer not found' };
-    }
-    return { success: true, customer };
+    return this.webAuth.login(body.phone, body.pin, brandId);
   }
 
   @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60 * 1000, limit: 30 } })
   @Post('auth/register')
-  async webRegister(@Body() body: { phone: string; name: string; brand_id?: number; store_id?: number }) {
+  async webRegister(@Body() body: { phone: string; name: string; pin?: string; store_id?: number }) {
     const { brandId } = await this.resolveStoreBrand(body.store_id);
-    const normalizedPhone = normalizePhone(body.phone);
-    let customer: any = await this.service['prisma'].customer.findFirst({
-      where: { phone: normalizedPhone },
-      include: { addresses: { orderBy: [{ is_default: 'desc' }, { id: 'asc' }] } },
-    });
-    if (!customer) {
-      customer = await this.service['prisma'].customer.create({
-        data: {
-          brand_id: brandId,
-          phone: normalizedPhone,
-          name: body.name,
-        },
-      });
-      customer.addresses = [];
-    } else if (customer.brand_id !== brandId) {
-      // Customer.phone is globally unique in the current schema. Do not
-      // disclose or return a customer belonging to another brand.
-      return { success: false, message: 'Customer not found' };
-    }
-    return { success: true, customer };
+    return this.webAuth.register(body.phone, body.name, body.pin, brandId);
+  }
+
+  // Branch staff give a customer their first PIN, or a new one if forgotten.
+  @RequirePermissions('crm.customers.create')
+  @Post('web-pin')
+  resetWebPin(@Body() body: { phone?: string }, @CurrentUser() user: any) {
+    return this.webAuth.resetPin(body?.phone, user);
   }
 
   @Public()
   @Get('auth/history/:phone')
-  async webHistory(@Param('phone') phone: string, @Query('store_id') store_id?: string) {
+  async webHistory(
+    @Param('phone') phone: string,
+    @Query('store_id') store_id?: string,
+    @Headers('x-customer-token') token?: string,
+  ) {
     const { storeId, brandId } = await this.resolveStoreBrand(store_id);
     const normalizedPhone = normalizePhone(phone);
+    const signedIn = await this.webAuth.customerFromToken(token);
+    if (!signedIn) throw new UnauthorizedException('Please sign in again.');
     const customer = await this.service['prisma'].customer.findFirst({
-      where: { phone: normalizedPhone, brand_id: brandId },
+      where: { id: signedIn, phone: normalizedPhone, brand_id: brandId },
       include: {
         orders: {
           where: { store_id: storeId },
@@ -158,52 +155,88 @@ export class OnlineOrdersController {
     return { storeId, brandId: store.brand_id };
   }
 
-  // Saved delivery addresses — public, same prototype-grade trust model as
-  // auth/login above (client holds customer_id from login, sends it on
-  // every call). CustomerAddressesService.update/remove verify the address
-  // row's own customer_id matches before mutating, which is what actually
-  // stops one customer's client from touching another's address.
-  @Public()
-  @Get('addresses/:customerId')
-  listAddresses(@Param('customerId') customerId: string) {
-    return this.addresses.listForCustomer(Number(customerId));
-  }
-
+  // Saved delivery addresses and wishlist. Each call must come from the
+  // signed-in customer (x-customer-token) or from staff of their brand.
   @Public()
   @Post('addresses')
-  createAddress(@Body() body: CreateCustomerAddressDto) {
+  async createAddress(
+    @Body() body: CreateCustomerAddressDto,
+    @Headers('x-customer-token') token?: string,
+    @CurrentUser() user?: any,
+  ) {
+    await this.webAuth.assertAccess(Number(body.customer_id), token, user);
     return this.addresses.create(body);
   }
 
   @Public()
   @Patch('addresses/:id')
-  updateAddress(@Param('id') id: string, @Body() body: UpdateCustomerAddressDto) {
+  async updateAddress(
+    @Param('id') id: string,
+    @Body() body: UpdateCustomerAddressDto,
+    @Headers('x-customer-token') token?: string,
+    @CurrentUser() user?: any,
+  ) {
+    await this.webAuth.assertAccess(Number(body.customer_id), token, user);
     return this.addresses.update(Number(id), body);
   }
 
   @Public()
   @Delete('addresses/:id')
-  deleteAddress(@Param('id') id: string, @Query('customer_id') customer_id: string) {
+  async deleteAddress(
+    @Param('id') id: string,
+    @Query('customer_id') customer_id: string,
+    @Headers('x-customer-token') token?: string,
+    @CurrentUser() user?: any,
+  ) {
+    await this.webAuth.assertAccess(Number(customer_id), token, user);
     return this.addresses.remove(Number(id), Number(customer_id));
   }
 
-  // Wishlist -- public, same trust model as everything else here.
   @Public()
   @Get('favorites/:customerId')
-  listFavorites(@Param('customerId') customerId: string) {
+  async listFavorites(
+    @Param('customerId') customerId: string,
+    @Headers('x-customer-token') token?: string,
+    @CurrentUser() user?: any,
+  ) {
+    await this.webAuth.assertAccess(Number(customerId), token, user);
     return this.favorites.listForCustomer(Number(customerId));
   }
 
   @Public()
   @Post('favorites/toggle')
-  toggleFavorite(@Body() body: ToggleFavoriteDto) {
+  async toggleFavorite(
+    @Body() body: ToggleFavoriteDto,
+    @Headers('x-customer-token') token?: string,
+    @CurrentUser() user?: any,
+  ) {
+    await this.webAuth.assertAccess(Number(body.customer_id), token, user);
     return this.favorites.toggle(body.customer_id, body.product_id);
+  }
+
+  // Loyalty points belong to an account: without its session, drop the claim
+  // and treat the request as a guest.
+  private async ownCustomerOnly<T extends Record<string, any>>(body: T, token?: string): Promise<T> {
+    if (!body?.customer_id && !body?.redeem_points) return body;
+    const signedIn = await this.webAuth.customerFromToken(token);
+    if (signedIn && signedIn === Number(body.customer_id)) return body;
+    const { customer_id, redeem_points, ...guest } = body;
+    return guest as T;
+  }
+
+  // Throttled because it answers "is this code real?" to anonymous visitors.
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60 * 1000, limit: 30 } })
+  @Post('coupon-preview')
+  async previewCoupon(@Body() body: Record<string, any>, @Headers('x-customer-token') token?: string) {
+    return this.service.previewCoupon(await this.ownCustomerOnly(body, token));
   }
 
   @Public()
   @Post()
-  createOrder(@Body() body: CreateOnlineOrderDto) {
-    return this.service.createOrder(body);
+  async createOrder(@Body() body: CreateOnlineOrderDto, @Headers('x-customer-token') token?: string) {
+    return this.service.createOrder(await this.ownCustomerOnly(body, token));
   }
 
   // Task #2Q-B2: delivery.dispatch.update_status added as an additional

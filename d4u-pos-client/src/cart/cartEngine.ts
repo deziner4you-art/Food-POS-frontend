@@ -37,6 +37,17 @@ export function addToCart(cart: CartLineItem[], product: any, variant?: any, mod
   }];
 }
 
+/**
+ * The chosen add-ons of a cart line, split the way the server prices them:
+ * real Modifier ids, and extra-topping product ids.
+ */
+export function lineExtraIds(item: { modifiers?: CartModifier[] }): { modifier_ids: number[]; topping_ids: number[] } {
+  const modifiers = item.modifiers || [];
+  const ids = (toppings: boolean) =>
+    modifiers.filter(m => (String(m.groupId) === 'extra-toppings') === toppings).map(m => Number(m.modifierId));
+  return { modifier_ids: ids(false), topping_ids: ids(true) };
+}
+
 /** Adjusts a line's quantity by delta; the line is dropped once quantity reaches 0 (existing behavior). */
 export function updateCartItemQty(cart: CartLineItem[], id: string | number, delta: number): CartLineItem[] {
   return cart
@@ -74,9 +85,8 @@ function campaignAppliesToProduct(camp: any, product: any, storeId?: number): bo
 
 /** Promotional per-product discount %, based on published campaigns targeting stores/categories/products. */
 export function getProductDiscount(product: any, activeCampaigns: any[], storeId?: number): number {
-  if (product.variant_id) return 0;
-  if (product.categories?.some((c: any) => ['extra toppings', 'add-ons', 'addons'].includes((c.name || '').toLowerCase()))) return 0;
-
+  // No exclusions for sizes or add-on items: the server discounts them too
+  // (pricing.service.ts), and an offline till must charge what it will record.
   let maxDiscount = 0;
   for (const camp of activeCampaigns) {
     if (!camp.published_pos || camp.campaign_type === 'BOGO') continue;

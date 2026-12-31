@@ -45,8 +45,11 @@ export class BusinessDayService {
     const cashSales = realizedOrders
       .filter(order => {
         const method = String(order.payment_method || '').toUpperCase();
+        // A counter sale stays PENDING in the kitchen pipeline but its money
+        // is already in the drawer (payment_status PAID).
         return (method === 'CASH' || method === 'COD') &&
-          ['SETTLED', 'COMPLETED', 'PAID'].includes(String(order.status || '').toUpperCase());
+          (['SETTLED', 'COMPLETED', 'PAID'].includes(String(order.status || '').toUpperCase()) ||
+            String(order.payment_status || '').toUpperCase() === 'PAID');
       })
       .reduce((sum, order) => sum + Number(order.total_amount || 0), 0);
     const cardSales = realizedOrders

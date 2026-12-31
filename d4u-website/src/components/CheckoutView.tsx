@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { customerHeaders } from '../utils/customerSession';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { BACKEND_URL } from '../hooks/useStoreData';
@@ -16,12 +17,32 @@ import {
   DollarSign,
   Wallet,
   Gift,
-  Loader2
+  Loader2,
+  Ticket
 } from 'lucide-react';
 
 type OrderType = 'delivery' | 'pickup' | 'dine_in';
 // D4U's real payment methods (matches business/online-orders' accepted values) — not Stitch's fictional card/apple_pay/pos_points set.
 type PaymentMethod = 'CASH' | 'CARD' | 'COD' | 'WALLET';
+
+// Server-priced totals returned by /online-orders/coupon-preview.
+interface CouponQuote {
+  code: string;
+  subtotal: number;
+  coupon_discount: number;
+  promo_discount: number;
+  loyalty_discount: number;
+  tax: number;
+  delivery_fee: number;
+  total: number;
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  if (res.status === 429) return 'Too many attempts. Please wait a minute and try again.';
+  const body = await res.json().catch(() => null);
+  const message = Array.isArray(body?.message) ? body.message[0] : body?.message;
+  return res.status < 500 && message ? String(message) : fallback;
+}
 
 interface CheckoutViewProps {
   onBackToMenu: () => void;
@@ -62,9 +83,81 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
   const canRedeemPoints = !!loggedInUser && pointsBalance > 0 && loyaltyEligibleSubtotal > 0;
   const estimatedLoyaltyDiscount = redeemPoints && canRedeemPoints ? Math.min(pointsValue, loyaltyEligibleSubtotal) : 0;
 
-  const deliveryFee = getDeliveryFee(cart, orderType, settings, estimatedLoyaltyDiscount);
-  const tax = getTax(cart, settings, estimatedLoyaltyDiscount);
-  const grandTotal = getGrandTotal(cart, orderType, settings, estimatedLoyaltyDiscount);
+  const [couponInput, setCouponInput] = useState('');
+  const [couponCode, setCouponCode] = useState(''); // the code being applied
+  const [quote, setQuote] = useState<CouponQuote | null>(null);
+  const [couponError, setCouponError] = useState('');
+
+  const apiOrderType = orderType === 'pickup' ? 'PICKUP' : orderType === 'dine_in' ? 'DINE_IN' : 'DELIVERY';
+  const orderItems = cart.map((item) => ({
+    product_id: item.product.id,
+    variant_id: item.selectedVariant?.id,
+    quantity: item.quantity,
+    price: item.unitPrice,
+    // The server prices the line from the catalog; it needs to know which extras were chosen.
+    modifier_ids: Object.values(item.selectedModifiers || {}).flat().map((m: any) => Number(m.id)),
+    special_inst: Object.values(item.selectedModifiers || {}).flat().length > 0
+      ? Object.values(item.selectedModifiers || {}).flat().map((m: any) => `+ ${m.name}`).join(', ')
+      : undefined,
+  }));
+  // The backend expects how many points to redeem, not a bare true/false flag --
+  // sending the whole balance is safe since calculatePricing re-caps it.
+  const pointsToRedeem = redeemPoints && canRedeemPoints ? pointsBalance : undefined;
+
+  const quoteRequest = JSON.stringify({
+    store_id: storeId,
+    code: couponCode,
+    order_type: apiOrderType,
+    items: orderItems,
+    customer_id: loggedInUser?.id,
+    redeem_points: pointsToRedeem,
+  });
+
+  // Re-price whenever the cart, order type or points change while a code is applied.
+  useEffect(() => {
+    setQuote(null);
+    if (!couponCode || cart.length === 0) return;
+    const controller = new AbortController();
+    const fail = (message: string) => {
+      setCouponError(message);
+      setCouponCode('');
+    };
+    (async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/online-orders/coupon-preview`, {
+          method: 'POST',
+          headers: customerHeaders({ 'Content-Type': 'application/json' }),
+          body: quoteRequest,
+          signal: controller.signal,
+        });
+        if (!res.ok) return fail(await readErrorMessage(res, 'Could not check this coupon. Please try again.'));
+        setQuote(await res.json());
+      } catch {
+        if (!controller.signal.aborted) fail('Could not check this coupon. Please try again.');
+      }
+    })();
+    return () => controller.abort();
+  }, [quoteRequest]);
+
+  const applyCoupon = () => {
+    const code = couponInput.trim().toUpperCase();
+    if (!code) return;
+    setCouponError('');
+    setCouponCode(code);
+  };
+
+  const removeCoupon = () => {
+    setCouponCode('');
+    setCouponInput('');
+    setCouponError('');
+  };
+
+  const isCheckingCoupon = !!couponCode && !quote;
+  const shownPromoDiscount = quote ? quote.promo_discount : promoDiscount;
+  const shownLoyaltyDiscount = quote ? quote.loyalty_discount : estimatedLoyaltyDiscount;
+  const deliveryFee = quote ? quote.delivery_fee : getDeliveryFee(cart, orderType, settings, estimatedLoyaltyDiscount);
+  const tax = quote ? quote.tax : getTax(cart, settings, estimatedLoyaltyDiscount);
+  const grandTotal = quote ? quote.total : getGrandTotal(cart, orderType, settings, estimatedLoyaltyDiscount);
 
   // The address text actually being used for delivery — either a saved
   // address's text, or whatever's typed in the free-text field.
@@ -95,7 +188,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
     try {
       const res = await fetch(`${BACKEND_URL}/online-orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: customerHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           store_id: storeId,
           // Backend's CreateOnlineOrderDto declares `customer`, not
@@ -108,27 +201,19 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
           // Drives the POS Kitchen Display's Walk-in/Pickup/Online territory
           // label (see KotsService.getActiveKots) -- previously this choice
           // was made in this exact form but never left the browser.
-          order_type: orderType === 'pickup' ? 'PICKUP' : orderType === 'dine_in' ? 'DINE_IN' : 'DELIVERY',
-          items: cart.map((item) => ({
-            product_id: item.product.id,
-            variant_id: item.selectedVariant?.id,
-            quantity: item.quantity,
-            price: item.unitPrice,
-            special_inst: Object.values(item.selectedModifiers || {}).flat().length > 0
-              ? Object.values(item.selectedModifiers || {}).flat().map((m: any) => `+ ${m.name}`).join(', ')
-              : undefined,
-          })),
+          order_type: apiOrderType,
+          items: orderItems,
           notes: '',
           payment_method: paymentMethod,
           customer_id: loggedInUser?.id,
-          // The backend expects how many points to redeem, not a bare
-          // true/false flag -- sending the customer's whole balance is safe
-          // ("redeem all eligible") since calculatePricing re-caps it itself
-          // against both the real balance and what's actually eligible.
-          redeem_points: redeemPoints && canRedeemPoints ? pointsBalance : undefined,
+          redeem_points: pointsToRedeem,
+          couponCode: quote?.code,
         }),
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        setError(await readErrorMessage(res, 'Failed to place order. Please try again.'));
+        return;
+      }
       const data = await res.json();
 
       // Fire-and-forget: don't block navigation on this, and a failure here
@@ -426,21 +511,64 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
               </label>
             )}
 
+            <div className="space-y-1.5">
+              <label htmlFor="coupon-code" className="flex items-center gap-2 text-xs font-bold text-white">
+                <Ticket className="w-4 h-4 text-[#D4AF37]" /> Coupon Code
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="coupon-code"
+                  type="text"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    // Enter must apply the code, not place the order.
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyCoupon();
+                    }
+                  }}
+                  disabled={!!couponCode}
+                  placeholder="D4U-XXXX-XXXX"
+                  autoComplete="off"
+                  maxLength={40}
+                  className="flex-1 min-w-0 bg-[#1A1A1D] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono focus:border-[#D4AF37] outline-none disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={couponCode ? removeCoupon : applyCoupon}
+                  disabled={!couponCode && !couponInput.trim()}
+                  className="px-4 rounded-xl border border-[#D4AF37] text-[#D4AF37] text-xs font-bold hover:bg-[#D4AF37]/15 disabled:opacity-40"
+                >
+                  {couponCode ? 'Remove' : 'Apply'}
+                </button>
+              </div>
+              {isCheckingCoupon && <p className="text-[11px] text-gray-400">Checking coupon...</p>}
+              {quote && <p className="text-[11px] text-emerald-400 font-bold">Coupon {quote.code} applied.</p>}
+              {couponError && <p role="alert" className="text-[11px] text-rose-400 font-bold">{couponError}</p>}
+            </div>
+
             <div className="border-t border-white/10 pt-3 space-y-2 text-xs text-gray-300">
               <div className="flex justify-between">
                 <span>Subtotal</span>
                 <span className="font-semibold text-white">{formatCurrency(subtotal)}</span>
               </div>
-              {promoDiscount > 0 && (
+              {shownPromoDiscount > 0 && (
                 <div className="flex justify-between text-[#D4AF37]">
                   <span>Promotional Discount</span>
-                  <span className="font-bold">-{formatCurrency(promoDiscount)}</span>
+                  <span className="font-bold">-{formatCurrency(shownPromoDiscount)}</span>
                 </div>
               )}
-              {estimatedLoyaltyDiscount > 0 && (
+              {quote && quote.coupon_discount > 0 && (
+                <div className="flex justify-between text-emerald-400">
+                  <span>Coupon Discount</span>
+                  <span className="font-bold">-{formatCurrency(quote.coupon_discount)}</span>
+                </div>
+              )}
+              {shownLoyaltyDiscount > 0 && (
                 <div className="flex justify-between text-[#D4AF37]">
                   <span>Loyalty Discount</span>
-                  <span className="font-bold">-{formatCurrency(estimatedLoyaltyDiscount)}</span>
+                  <span className="font-bold">-{formatCurrency(shownLoyaltyDiscount)}</span>
                 </div>
               )}
               {orderType === 'delivery' && (
@@ -463,7 +591,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
 
             <button
               type="submit"
-              disabled={isPlacingOrder}
+              disabled={isPlacingOrder || isCheckingCoupon}
               className="w-full bg-[#D4AF37] text-black font-extrabold py-3.5 rounded-xl hover:bg-[#ffe088] transition-all flex items-center justify-center gap-2 gold-glow text-sm disabled:opacity-50"
             >
               {isPlacingOrder ? (

@@ -79,7 +79,7 @@ export default function StaffManagement() {
             <div>
               <label className="block text-xs font-bold text-slate-400 mb-1">4-Digit PIN</label>
               <input 
-                type="password" 
+                type="password" autoComplete="new-password" 
                 maxLength={4}
                 value={pin} 
                 onChange={e => setPin(e.target.value)} 

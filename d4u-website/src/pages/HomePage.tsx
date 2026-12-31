@@ -169,7 +169,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold text-white font-display leading-[1.1] tracking-tight">
-              {activeSlide?.title} <br />
+              {activeSlide?.title || 'Fresh Food, Made to Order'} <br />
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#D4AF37] via-amber-300 to-[#8C6D1F]">
                 {activeSlide?.highlightText}
               </span>
@@ -195,6 +195,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             {/* Slider Dots & Controls */}
+            {visibleSlides.length > 1 && (
             <div className="flex items-center gap-4 pt-4">
               <div className="flex items-center gap-2">
                 {visibleSlides.map((_, idx) => (
@@ -229,6 +230,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </button>
               </div>
             </div>
+            )}
           </div>
 
           {/* Hero 3D Interactive Presentation Right (5 cols) */}
@@ -240,6 +242,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       <div className="max-w-[1440px] mx-auto px-4 sm:px-8 space-y-16">
         {/* 2. TODAY'S PROMOTIONS (Loaded from Marketing Hub CMS) */}
+        {promotions.length > 0 && (
         <section className="space-y-6">
           <div className="flex items-end justify-between border-b border-white/10 pb-4">
             <div>
@@ -297,6 +300,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             ))}
           </div>
         </section>
+        )}
 
         {/* 3. FEATURED CATEGORIES — only categories the admin has flagged
             Featured (Menu Builder > Category > Featured checkbox); hidden
@@ -503,6 +507,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         )}
 
         {/* 8. BRANCHES & MAP LOCATOR */}
+        {branches.length > 0 && (
         <section className="space-y-6">
           <div className="border-b border-white/10 pb-4">
             <div className="text-xs text-[#D4AF37] font-bold uppercase tracking-wider">
@@ -565,6 +570,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             ))}
           </div>
         </section>
+        )}
       </div>
     </div>
   );

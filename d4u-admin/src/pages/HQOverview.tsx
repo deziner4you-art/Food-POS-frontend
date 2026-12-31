@@ -372,7 +372,7 @@ export default function HQOverview() {
               <div>
                 <label className="block text-xs font-bold text-slate-400 mb-2 uppercase tracking-wider">Super Admin Password / PIN</label>
                 <input 
-                  type="password" 
+                  type="password" autoComplete="new-password" 
                   required
                   value={deletePassword}
                   onChange={e => setDeletePassword(e.target.value)}
@@ -446,7 +446,7 @@ export default function HQOverview() {
               <div>
                 <label className="block text-xs font-bold text-slate-400 mb-2 uppercase tracking-wider">Master PIN</label>
                 <input 
-                  type="password" 
+                  type="password" autoComplete="new-password" 
                   autoFocus
                   required
                   value={recyclePin}

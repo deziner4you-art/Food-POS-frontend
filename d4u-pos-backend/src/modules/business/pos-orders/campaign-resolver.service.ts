@@ -20,7 +20,9 @@ const CHANNEL_PUBLISH_FIELD: Record<MarketingChannel, string> = {
 const WEEKDAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export const CAMPAIGN_INCLUDE = {
-  target_stores: true,
+  // Never the full store row: campaigns are served publicly and it carries the
+  // owner's contact details.
+  target_stores: { select: { id: true, name: true, brand_id: true } },
   target_categories: true,
   target_products: true,
   buyProduct: true,
@@ -82,7 +84,7 @@ export class CampaignResolverService {
     return true;
   }
 
-  async getCoreActiveCampaigns(store_id: number) {
+  async getCoreActiveCampaigns(store_id: number, at?: Date) {
     if (!Number.isInteger(store_id) || store_id <= 0) return [];
     const capabilities = await this.subscriptions.getMarketingCapabilities(store_id);
     if (!capabilities.enabled) return [];
@@ -114,7 +116,7 @@ export class CampaignResolverService {
       orderBy: { priority: 'desc' },
     });
 
-    const now = new Date();
+    const now = at ?? new Date();
     return campaigns.filter((c) => this.isWithinActiveWindow(c, now) && (!c.end_date || new Date(c.end_date) >= now));
   }
 

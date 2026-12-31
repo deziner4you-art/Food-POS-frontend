@@ -43,6 +43,21 @@ describe('EntitlementService', () => {
     };
   }
 
+  describe('paired waiter tablet', () => {
+    const tablet = { sub: 'terminal-session-4', role: 'Waiter', active_store_id: 25 };
+    const withSession = (session: any) => new EntitlementService(makePrisma({ terminalSession: { findUnique: jest.fn().mockResolvedValue(session) } }));
+
+    it('is entitled for its own store while connected', async () => {
+      const result = await withSession({ store_id: 25, is_active: true }).resolveForAuthenticatedUser(tablet, 25);
+      expect(result.capabilities.pos).toBe(true);
+    });
+
+    it('is refused for another store, or once disconnected', async () => {
+      await expect(withSession({ store_id: 25, is_active: true }).resolveForAuthenticatedUser(tablet, 26)).rejects.toThrow(ForbiddenException);
+      await expect(withSession({ store_id: 25, is_active: false }).resolveForAuthenticatedUser(tablet, 25)).rejects.toThrow(ForbiddenException);
+    });
+  });
+
   it('allows an entitled active store and exposes only purchased capabilities', async () => {
     const service = new EntitlementService(makePrisma());
     const result = await service.resolveForAuthenticatedUser({

@@ -129,6 +129,7 @@ export class CouponsService {
       store_id: Number(body.store_id),
       items,
       couponCode: body.code,
+      channel: 'pos',
       orderType: String(body.order_source || '').toUpperCase() === 'DELIVERY' ? 'DELIVERY' : 'OTHER',
       customer_id: body.customer_id ? Number(body.customer_id) : undefined,
       pointsToRedeem: body.redeem_points ? Number(body.redeem_points) : undefined,

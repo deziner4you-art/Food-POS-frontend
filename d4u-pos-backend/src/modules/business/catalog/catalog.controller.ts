@@ -1,3 +1,5 @@
+import { UseGuards } from '@nestjs/common';
+import { CatalogBrandGuard, OwnedId } from './catalog-brand.guard';
 import {
   Controller,
   Get,
@@ -34,6 +36,7 @@ const MENU_PRODUCTS_DIR = join(process.cwd(), 'uploads', 'menu-products');
 const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_PRODUCT_IMAGE_BYTES = 2 * 1024 * 1024; // 2MB
 
+@UseGuards(CatalogBrandGuard)
 @Controller('catalog')
 export class CatalogController {
   constructor(private readonly service: CatalogService) {}
@@ -85,28 +88,32 @@ export class CatalogController {
 
   @RequirePermissions('catalog.create')
   @Post('menus')
-  createMenu(@Body() body: CreateMenuDto) {
+  async createMenu(@Body() body: CreateMenuDto, @CurrentUser() user: any) {
+    await this.service.assertMenuWrite(user, { brandId: body.brand_id, storeIds: body.store_ids });
     console.log(`[NEW MENU] ${body.name}`);
     return this.service.createMenu(body);
   }
 
   @RequirePermissions('catalog.update')
   @Patch('menus/:id')
-  updateMenu(@Param('id') id: string, @Body() body: UpdateMenuDto) {
+  async updateMenu(@Param('id') id: string, @Body() body: UpdateMenuDto, @CurrentUser() user: any) {
+    await this.service.assertMenuWrite(user, { menuId: Number(id), storeIds: body.store_ids });
     console.log(`[UPDATE MENU] #${id}`);
     return this.service.updateMenu(Number(id), body);
   }
 
   @RequirePermissions('catalog.create')
   @Post('menus/:id/duplicate')
-  duplicateMenu(@Param('id') id: string) {
+  async duplicateMenu(@Param('id') id: string, @CurrentUser() user: any) {
+    await this.service.assertMenuWrite(user, { menuId: Number(id) });
     console.log(`[DUPLICATE MENU] #${id}`);
     return this.service.duplicateMenu(Number(id));
   }
 
   @RequirePermissions('catalog.delete')
   @Delete('menus/:id')
-  deleteMenu(@Param('id') id: string) {
+  async deleteMenu(@Param('id') id: string, @CurrentUser() user: any) {
+    await this.service.assertMenuWrite(user, { menuId: Number(id) });
     console.log(`[DELETE MENU] #${id}`);
     return this.service.deleteMenu(Number(id));
   }
@@ -159,6 +166,7 @@ export class CatalogController {
     );
   }
 
+  @OwnedId('category')
   @RequirePermissions('catalog.update')
   @Patch('categories/:id')
   updateCategory(@Param('id') id: string, @Body() body: UpdateCategoryDto) {
@@ -166,6 +174,7 @@ export class CatalogController {
     return this.service.updateCategory(Number(id), body);
   }
 
+  @OwnedId('category')
   @RequirePermissions('catalog.delete')
   @Delete('categories/:id')
   deleteCategory(@Param('id') id: string) {
@@ -217,6 +226,7 @@ export class CatalogController {
     return this.service.createProduct(body);
   }
 
+  @OwnedId('product')
   @RequirePermissions('catalog.update')
   @Patch('products/:id')
   updateProduct(@Param('id') id: string, @Body() body: UpdateProductDto) {
@@ -224,6 +234,7 @@ export class CatalogController {
     return this.service.updateProduct(Number(id), body);
   }
 
+  @OwnedId('product')
   @RequirePermissions('catalog.approve')
   @Patch('products/:id/approve')
   approveProduct(@Param('id') id: string) {
@@ -231,6 +242,7 @@ export class CatalogController {
     return this.service.approveProduct(Number(id));
   }
 
+  @OwnedId('product')
   @RequirePermissions('catalog.delete')
   @Delete('products/:id')
   deleteProduct(@Param('id') id: string) {
@@ -275,6 +287,7 @@ export class CatalogController {
   // -------------------------------------------------------------
   // PRODUCT IMAGE (upload / replace / remove)
   // -------------------------------------------------------------
+  @OwnedId('product')
   @RequirePermissions('catalog.update')
   @Post('products/:id/image')
   @UseInterceptors(
@@ -308,6 +321,7 @@ export class CatalogController {
     return this.service.setProductImage(Number(id), file);
   }
 
+  @OwnedId('product')
   @RequirePermissions('catalog.update')
   @Delete('products/:id/image')
   deleteProductImage(@Param('id') id: string) {

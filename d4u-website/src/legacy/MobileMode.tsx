@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { io } from 'socket.io-client';
+import { clearCustomerSession, customerHeaders, loadCustomer, saveCustomerSession } from '../utils/customerSession';
 
 const BACKEND_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:3001' : 'https://pos-api.deziner4you.com';
 const socket = io(BACKEND_URL);
@@ -85,6 +86,7 @@ export default function MobileMode({
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authPhone, setAuthPhone] = useState('');
   const [authName, setAuthName] = useState('');
+  const [authPin, setAuthPin] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [showRegisterFields, setShowRegisterFields] = useState(false);
@@ -94,8 +96,8 @@ export default function MobileMode({
 
   React.useEffect(() => {
     // Check local storage for logged in user to persist session
-    const savedUser = localStorage.getItem('d4u_web_user');
-    if (savedUser) setLoggedInUser(JSON.parse(savedUser));
+    const savedUser = loadCustomer();
+    if (savedUser) setLoggedInUser(savedUser);
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -106,28 +108,30 @@ export default function MobileMode({
         if (!authName || !authPhone) throw new Error('Please enter both name and phone');
         const res = await fetch(`${BACKEND_URL}/online-orders/auth/register`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: authPhone, name: authName, store_id: storeId })
+          body: JSON.stringify({ phone: authPhone, name: authName, pin: authPin, store_id: storeId })
         });
         const data = await res.json();
         if (data.success) {
           setLoggedInUser(data.customer);
-          localStorage.setItem('d4u_web_user', JSON.stringify(data.customer));
+          saveCustomerSession(data.customer, data.token);
+          setAuthPin('');
           setIsAuthModalOpen(false);
         } else throw new Error(data.message || 'Registration failed');
       } else {
         if (!authPhone) throw new Error('Please enter your phone number');
         const res = await fetch(`${BACKEND_URL}/online-orders/auth/login`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: authPhone, store_id: storeId })
+          body: JSON.stringify({ phone: authPhone, pin: authPin, store_id: storeId })
         });
         const data = await res.json();
         if (data.success) {
           setLoggedInUser(data.customer);
-          localStorage.setItem('d4u_web_user', JSON.stringify(data.customer));
+          saveCustomerSession(data.customer, data.token);
+          setAuthPin('');
           setIsAuthModalOpen(false);
-        } else {
+        } else if (data.code === 'NOT_FOUND') {
           setShowRegisterFields(true);
-        }
+        } else throw new Error(data.message || 'Sign in failed');
       }
     } catch (err: any) { setAuthError(err.message); } 
     finally { setIsAuthLoading(false); }
@@ -137,7 +141,8 @@ export default function MobileMode({
     setIsProfileModalOpen(true);
     if (!loggedInUser) return;
     try {
-      const res = await fetch(`${BACKEND_URL}/online-orders/auth/history/${loggedInUser.phone}?store_id=${storeId}`);
+      const res = await fetch(`${BACKEND_URL}/online-orders/auth/history/${loggedInUser.phone}?store_id=${storeId}`, { headers: customerHeaders() });
+      if (res.status === 401) { handleLogout(); setIsAuthModalOpen(true); return; }
       const data = await res.json();
       if (data.success) {
         const allOrders = [...(data.orders || []), ...(data.onlineOrders || [])];
@@ -149,7 +154,7 @@ export default function MobileMode({
 
   const handleLogout = () => {
     setLoggedInUser(null);
-    localStorage.removeItem('d4u_web_user');
+    clearCustomerSession();
     setIsProfileModalOpen(false);
   };
 
@@ -954,7 +959,7 @@ export default function MobileMode({
               {authError && <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-400 text-sm rounded-lg text-center">{authError}</div>}
               
               {!showRegisterFields ? (
-                <p className="text-sm text-stitch-muted text-center mb-6">Enter your phone number to login or create an account.</p>
+                <p className="text-sm text-stitch-muted text-center mb-6">Enter your phone number and PIN. New here? Choose a 4 to 6 digit PIN. Ordered before? Ask the branch for your PIN.</p>
               ) : (
                 <p className="text-sm text-stitch-muted text-center mb-6">Looks like you are new! Enter your name to continue.</p>
               )}
@@ -969,6 +974,10 @@ export default function MobileMode({
                 <div>
                   <label className="block text-xs font-bold text-stitch-muted mb-1 uppercase tracking-wider">Phone Number</label>
                   <input type="tel" value={authPhone} onChange={e => setAuthPhone(e.target.value)} required disabled={showRegisterFields} className="w-full bg-[#0a0f18] text-white rounded-xl px-4 py-3 border border-stitch-border focus:border-brand-yellow outline-none transition disabled:opacity-50" placeholder="0300..." />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-stitch-muted mb-1 uppercase tracking-wider">PIN</label>
+                  <input type="password" inputMode="numeric" autoComplete="off" pattern="[0-9]{4,6}" maxLength={6} value={authPin} onChange={e => setAuthPin(e.target.value.replace(/\D/g, ''))} required className="w-full bg-[#0a0f18] text-white rounded-xl px-4 py-3 border border-stitch-border focus:border-brand-yellow outline-none transition" placeholder="4 to 6 digits" />
                 </div>
 
                 <button type="submit" disabled={isAuthLoading} className="w-full mt-4 bg-stitch-accent hover:bg-yellow-400 text-black font-black py-3 rounded-xl shadow-lg flex items-center justify-center gap-2 transition disabled:opacity-50">

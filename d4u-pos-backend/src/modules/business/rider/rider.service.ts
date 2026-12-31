@@ -1,3 +1,4 @@
+import { InventoryService } from '../inventory/inventory.service';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AppGateway } from '../../../app.gateway';
@@ -15,6 +16,7 @@ export class RiderService {
     private prisma: PrismaService,
     private gateway: AppGateway,
     @Optional() private tablesService?: TablesService,
+    @Optional() private inventoryService?: InventoryService,
   ) {}
 
   /**
@@ -1330,6 +1332,10 @@ export class RiderService {
         }
       }
     });
+
+    // The food left the kitchen, so recipe stock is due here too (once per order).
+    const stockOrderId = isPos ? orderId : order.posOrderId;
+    if (stockOrderId) await this.inventoryService?.deductForOrder(stockOrderId);
 
     const updatedOrder = isPos
       ? await this.prisma.order.findUnique({ where: { id: orderId } })

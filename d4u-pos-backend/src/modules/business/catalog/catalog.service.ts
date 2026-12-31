@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { assertTenantBrandAccess } from '../../../common/utils/tenant.util';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { join } from 'path';
 import { parse as parseCsv } from 'csv-parse/sync';
@@ -116,6 +117,28 @@ export class CatalogService {
       select: { id: true },
     });
     return { brand_id, storeIds: brandStores.map((s) => s.id) };
+  }
+
+  /**
+   * Menu writes are brand-bound: the caller must belong to the menu's brand
+   * (Super Admin may act on any), and every attached branch must belong to it.
+   */
+  async assertMenuWrite(user: any, target: { menuId?: number; brandId?: number; storeIds?: number[] }) {
+    let brandId = target.brandId;
+    if (target.menuId) {
+      const menu = await this.prisma.menu.findUnique({ where: { id: target.menuId }, select: { brand_id: true } });
+      if (!menu) throw new NotFoundException('Menu not found');
+      brandId = menu.brand_id;
+    }
+    const storeIds = target.storeIds ?? [];
+    const stores = storeIds.length
+      ? await this.prisma.store.findMany({ where: { id: { in: storeIds } }, select: { brand_id: true } })
+      : [];
+    brandId = brandId ?? stores[0]?.brand_id ?? undefined;
+    await assertTenantBrandAccess(this.prisma, user, brandId);
+    if (stores.length !== new Set(storeIds).size || stores.some((s) => s.brand_id !== brandId)) {
+      throw new BadRequestException('All branches of a menu must belong to the same brand.');
+    }
   }
 
   // -------------------------------------------------------------

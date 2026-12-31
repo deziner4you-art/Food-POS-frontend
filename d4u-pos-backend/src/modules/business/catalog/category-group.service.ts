@@ -1,3 +1,4 @@
+import { resolveCallerScope } from '../../../common/utils/caller-scope.util';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { PricingService } from '../pos-orders/pricing.service';
@@ -73,8 +74,13 @@ export class CategoryGroupService {
   // -------------------------------------------------------------
   // LIST / DETAILS
   // -------------------------------------------------------------
-  async list(params: { menu_id?: number; store_id?: number; include_deleted?: boolean; sort_by?: string; sort_dir?: string }) {
+  async list(params: { menu_id?: number; store_id?: number; include_deleted?: boolean; sort_by?: string; sort_dir?: string; user?: any }) {
     const where: any = {};
+    // Without a menu/store filter the list must still stay inside the caller's brand.
+    if (params.user) {
+      const scope = await resolveCallerScope(this.prisma, params.user);
+      if (!scope.isSuperAdmin) where.menu = { brand_id: scope.brandId ?? 0 };
+    }
     if (params.menu_id) where.menu_id = params.menu_id;
     if (params.store_id) {
       where.OR = [{ assigned_stores: { some: { id: params.store_id } } }, { menu: { stores: { some: { id: params.store_id } } } }];

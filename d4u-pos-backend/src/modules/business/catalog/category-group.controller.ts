@@ -1,5 +1,7 @@
+import { UseGuards } from '@nestjs/common';
+import { CatalogBrandGuard, OwnedId } from './catalog-brand.guard';
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query } from '@nestjs/common';
-import { RequirePermissions, Public } from '../../../common/decorators';
+import { RequirePermissions, Public, CurrentUser } from '../../../common/decorators';
 import { CategoryGroupService } from './category-group.service';
 import {
   CreateCategoryGroupDto,
@@ -9,6 +11,7 @@ import {
   AssignCategoryGroupChannelsDto,
 } from './dto';
 
+@UseGuards(CatalogBrandGuard)
 @Controller('catalog/category-groups')
 export class CategoryGroupController {
   constructor(private readonly service: CategoryGroupService) {}
@@ -21,8 +24,10 @@ export class CategoryGroupController {
     @Query('include_deleted') include_deleted?: string,
     @Query('sort_by') sort_by?: string,
     @Query('sort_dir') sort_dir?: string,
+    @CurrentUser() user?: any,
   ) {
     return this.service.list({
+      user,
       menu_id: menu_id ? Number(menu_id) : undefined,
       store_id: store_id ? Number(store_id) : undefined,
       include_deleted: include_deleted === 'true',
@@ -31,6 +36,7 @@ export class CategoryGroupController {
     });
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.view')
   @Get(':id')
   details(@Param('id') id: string) {
@@ -44,6 +50,7 @@ export class CategoryGroupController {
     return this.service.create(body);
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.update')
   @Patch(':id')
   update(@Param('id') id: string, @Body() body: UpdateCategoryGroupDto) {
@@ -58,6 +65,7 @@ export class CategoryGroupController {
     return this.service.reorder(body);
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.update')
   @Post(':id/branches')
   assignBranches(@Param('id') id: string, @Body() body: AssignCategoryGroupBranchesDto) {
@@ -65,6 +73,7 @@ export class CategoryGroupController {
     return this.service.assignBranches(Number(id), body);
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.update')
   @Post(':id/channels')
   assignChannels(@Param('id') id: string, @Body() body: AssignCategoryGroupChannelsDto) {
@@ -72,6 +81,7 @@ export class CategoryGroupController {
     return this.service.assignChannels(Number(id), body);
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.delete')
   @Delete(':id')
   softDelete(@Param('id') id: string, @Query('deleted_by') deleted_by?: string) {
@@ -79,6 +89,7 @@ export class CategoryGroupController {
     return this.service.softDelete(Number(id), deleted_by ? Number(deleted_by) : undefined);
   }
 
+  @OwnedId('categoryGroup')
   @RequirePermissions('catalog.category_group.restore')
   @Post(':id/restore')
   restore(@Param('id') id: string, @Query('restored_by') restored_by?: string) {

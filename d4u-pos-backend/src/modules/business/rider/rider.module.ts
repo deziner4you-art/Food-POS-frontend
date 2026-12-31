@@ -1,3 +1,4 @@
+import { InventoryModule } from '../inventory/inventory.module';
 import { Module } from '@nestjs/common';
 import { RiderService } from './rider.service';
 import {
@@ -9,7 +10,7 @@ import { AppGateway } from '../../../app.gateway';
 import { TablesModule } from '../tables/tables.module';
 
 @Module({
-  imports: [PrismaModule, TablesModule],
+  imports: [PrismaModule, TablesModule, InventoryModule],
   controllers: [
     RiderController,
     RiderOrdersController,

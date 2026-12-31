@@ -1,12 +1,11 @@
 import { BACKEND_URL } from '../config/backend';
 import type { CatalogSyncResponse, Customer } from './types';
 import type { OfflineKOT } from '../db';
-import { refreshAccessToken, clearTokens } from './session';
+import { refreshAccessToken, clearTokens, getAccessToken as getToken } from './session';
 
 const API_BASE = BACKEND_URL;
 const DEFAULT_TIMEOUT_MS = 15000;
 
-const getToken = () => localStorage.getItem('d4u_pos_token') ?? '';
 
 export class ApiRequestError extends Error {
   status?: number;

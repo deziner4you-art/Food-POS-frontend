@@ -5,7 +5,9 @@ import { CustomerAddressesService } from '../customer-addresses/customer-address
 import { CustomerFavoritesService } from '../customer-favorites/customer-favorites.service';
 import { PERMISSIONS_KEY } from '../../../common/decorators/permissions.decorator';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { CustomerWebAuthService } from './customer-web-auth.service';
 
 describe('OnlineOrdersController', () => {
   let controller: OnlineOrdersController;
@@ -17,11 +19,21 @@ describe('OnlineOrdersController', () => {
         { provide: OnlineOrdersService, useValue: {} },
         { provide: CustomerAddressesService, useValue: {} },
         { provide: CustomerFavoritesService, useValue: {} },
+        { provide: CustomerWebAuthService, useValue: {} },
       ],
-    }).compile();
+    })
+      .overrideGuard(ThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<OnlineOrdersController>(OnlineOrdersController);
   });
+
+  // Real PIN service over the same prisma mock the controller sees.
+  function use(prisma: any) {
+    (controller as any).service = { prisma };
+    (controller as any).webAuth = new CustomerWebAuthService(prisma);
+  }
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
@@ -41,35 +53,34 @@ describe('OnlineOrdersController', () => {
     }
 
     it('derives the new customer brand from the selected store', async () => {
-      const service: any = { prisma: prismaMock() };
-      (controller as any).service = service;
+      const prisma = prismaMock();
+      use(prisma);
 
-      await controller.webRegister({ phone: '03001234567', name: 'Customer', brand_id: 1, store_id: 9 });
+      await controller.webRegister({ phone: '03001234567', name: 'Customer', brand_id: 1, pin: '1234', store_id: 9 } as any);
 
-      expect(service.prisma.store.findUnique).toHaveBeenCalledWith({
+      expect(prisma.store.findUnique).toHaveBeenCalledWith({
         where: { id: 9 },
         select: { brand_id: true },
       });
-      expect(service.prisma.customer.create).toHaveBeenCalledWith({
-        data: { brand_id: 22, phone: '03001234567', name: 'Customer' },
-      });
+      expect(prisma.customer.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ brand_id: 22, phone: '03001234567', name: 'Customer' }),
+      }));
     });
 
     it('rejects registration without a valid store identity', async () => {
-      const service: any = { prisma: prismaMock() };
-      (controller as any).service = service;
+      const prisma = prismaMock();
+      use(prisma);
 
       await expect(controller.webRegister({ phone: '03001234567', name: 'Customer' }))
         .rejects.toThrow(BadRequestException);
-      expect(service.prisma.customer.create).not.toHaveBeenCalled();
-      expect(service.prisma.store.findUnique).not.toHaveBeenCalled();
+      expect(prisma.customer.create).not.toHaveBeenCalled();
+      expect(prisma.store.findUnique).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown store instead of fabricating a tenant', async () => {
       const prisma = prismaMock();
       prisma.store.findUnique.mockResolvedValue(null);
-      const service: any = { prisma };
-      (controller as any).service = service;
+      use(prisma);
 
       await expect(controller.webRegister({ phone: '03001234567', name: 'Customer', store_id: 999 }))
         .rejects.toThrow(BadRequestException);
@@ -82,13 +93,14 @@ describe('OnlineOrdersController', () => {
       return {
         customer: { findFirst: jest.fn().mockResolvedValue(customer), create: jest.fn() },
         store: { findUnique: jest.fn().mockResolvedValue({ brand_id: 22 }) },
+        customerWebPin: { findUnique: jest.fn().mockResolvedValue(null) },
         onlineOrder: { findMany: jest.fn().mockResolvedValue([]) },
       };
     }
 
     it('login resolves the customer only inside the selected store brand', async () => {
       const prisma = prismaMock();
-      (controller as any).service = { prisma };
+      use(prisma);
 
       await controller.webLogin({ phone: '03001234567', store_id: 9 });
 
@@ -98,33 +110,53 @@ describe('OnlineOrdersController', () => {
     });
 
     it('login rejects when store context is missing', async () => {
-      (controller as any).service = { prisma: prismaMock() };
+      use(prismaMock());
       await expect(controller.webLogin({ phone: '03001234567' })).rejects.toThrow(BadRequestException);
     });
 
     it('cross-brand customer is not returned during registration', async () => {
       const prisma = prismaMock({ id: 7, brand_id: 99, addresses: [] });
-      (controller as any).service = { prisma };
+      use(prisma);
 
-      await expect(controller.webRegister({ phone: '03001234567', name: 'Customer', store_id: 9 }))
-        .resolves.toEqual({ success: false, message: 'Customer not found' });
+      await expect(controller.webRegister({ phone: '03001234567', name: 'Customer', pin: '1234', store_id: 9 }))
+        .resolves.toMatchObject({ success: false, message: 'Customer not found' });
       expect(prisma.customer.create).not.toHaveBeenCalled();
     });
 
     it('history filters both POS and online orders to the selected store', async () => {
       const prisma = prismaMock();
-      (controller as any).service = { prisma };
+      use(prisma);
+      (controller as any).webAuth = { customerFromToken: jest.fn().mockResolvedValue(7) };
 
-      await controller.webHistory('03001234567', '9');
+      await controller.webHistory('03001234567', '9', 'session');
 
       expect(prisma.customer.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-        where: { phone: '03001234567', brand_id: 22 },
+        where: { id: 7, phone: '03001234567', brand_id: 22 },
       }));
       expect(prisma.onlineOrder.findMany).toHaveBeenCalledWith({
         where: { customerPhone: '03001234567', store_id: 9 },
         orderBy: { id: 'desc' },
         take: 50,
       });
+    });
+  });
+
+  describe('website account routes need the customer session', () => {
+    it('history refuses a caller without a session', async () => {
+      use({ store: { findUnique: jest.fn().mockResolvedValue({ brand_id: 22 }) } });
+      await expect(controller.webHistory('03001234567', '9')).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('an order cannot spend another account\'s points', async () => {
+      const service = { createOrder: jest.fn() };
+      (controller as any).service = service;
+      (controller as any).webAuth = { customerFromToken: jest.fn().mockResolvedValue(5) };
+
+      await controller.createOrder({ store_id: 9, customer_id: 7, redeem_points: 100 } as any, 'token');
+      expect(service.createOrder).toHaveBeenLastCalledWith({ store_id: 9 });
+
+      await controller.createOrder({ store_id: 9, customer_id: 5, redeem_points: 100 } as any, 'token');
+      expect(service.createOrder).toHaveBeenLastCalledWith({ store_id: 9, customer_id: 5, redeem_points: 100 });
     });
   });
 

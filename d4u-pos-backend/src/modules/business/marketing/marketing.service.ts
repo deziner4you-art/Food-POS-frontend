@@ -998,22 +998,38 @@ export class MarketingService {
     });
 
     for (const sched of activeSchedules) {
+      const title = `[AUTO] ${sched.title}`;
       const existing = await this.prisma.marketingCampaign.findFirst({
-        where: { title: `[AUTO] ${sched.title}` },
+        where: { brand_id: sched.brand_id, title },
       });
+      if (existing) continue;
 
-      if (!existing) {
-        console.log(`[CRON] Auto-activating Scheduled Discount: ${sched.title}`);
-        await this.createCampaign({
-          title: `[AUTO] ${sched.title}`,
+      // One failing tenant must not stop the others.
+      try {
+        const storeIds = String(sched.target_stores || 'ALL')
+          .split(',')
+          .map((id) => Number(id.trim()))
+          .filter((id) => Number.isInteger(id) && id > 0);
+        const created: any = await this.createCampaign({
+          brand_id: sched.brand_id,
+          title,
           description: `Automatically scheduled discount of ${sched.discount_pct}%`,
           discount_pct: sched.discount_pct,
+          target_store_ids: storeIds,
+          target_category_ids: sched.target_category_id ? [sched.target_category_id] : [],
+          target_product_ids: sched.target_product_id ? [sched.target_product_id] : [],
           published_pos: true,
           published_web: true,
           published_social: true,
         });
-
-        console.log(`[CRON] Posted Scheduled Deal to Facebook/Instagram: ${sched.title}`);
+        // The discount must stop when the schedule does.
+        await this.prisma.marketingCampaign.update({
+          where: { id: created.campaign?.id ?? created.id },
+          data: { end_date: sched.end_date },
+        });
+        console.log(`[CRON] Auto-activated Scheduled Discount: ${sched.title}`);
+      } catch (e: any) {
+        console.error(`[CRON] Scheduled Discount #${sched.id} could not be activated: ${e?.message}`);
       }
     }
 

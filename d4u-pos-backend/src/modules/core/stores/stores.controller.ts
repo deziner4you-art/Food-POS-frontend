@@ -14,10 +14,32 @@ import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { RequirePermissions, Public } from '../../../common/decorators';
 import { StoresService } from './stores.service';
 import { CreateStoreDto, UpdateStoreDto } from './dto';
+import { ReceiptInfoDto } from './dto/receipt-info.dto';
+import { PrismaService } from '../../../database/prisma/prisma.service';
+import { assertStoreOwner, getRoleName, OWNER_ROLES } from '../../../common/utils/store-role.util';
+import { assertOwnStore } from '../../../common/utils/tenant.util';
 
 @Controller('stores')
 export class StoresController {
-  constructor(private readonly storesService: StoresService) {}
+  constructor(
+    private readonly storesService: StoresService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  // Any signed-in terminal of the branch (cashier, waiter) may read it to print.
+  @Get(':id/receipt-info')
+  async getReceiptInfo(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    const role = await getRoleName(this.prisma, req.user);
+    if (role && OWNER_ROLES.includes(role)) await assertStoreOwner(this.prisma, req.user, id);
+    else assertOwnStore(req.user, id);
+    return this.storesService.getReceiptInfo(id);
+  }
+
+  @Patch(':id/receipt-info')
+  async updateReceiptInfo(@Param('id', ParseIntPipe) id: number, @Body() body: ReceiptInfoDto, @Req() req: any) {
+    await assertStoreOwner(this.prisma, req.user, id);
+    return this.storesService.updateReceiptInfo(id, body);
+  }
 
   @Public()
   @RequirePermissions('workspace.branches.read')

@@ -411,6 +411,19 @@ model Customer {
   agings              CustomerAging[]
   addresses           CustomerAddress[]
   favorites           CustomerFavorite[]
+  webPin              CustomerWebPin?
+}
+
+// Website login PIN, kept out of Customer so it can never ride along with a customer row.
+model CustomerWebPin {
+  customer_id    Int       @id
+  customer       Customer  @relation(fields: [customer_id], references: [id], onDelete: Cascade)
+  pinHash        String
+  version        Int       @default(1)
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  setBy          Int?
+  updatedAt      DateTime  @updatedAt
 }
 
 // Website "Wishlist" -- heart icon on a product card. One row per
@@ -948,6 +961,10 @@ model Order {
   rating            Int?
   delivery_info     Json?
 
+  // Manual (manager-approved) discount, included in `discount`.
+  manual_discount      Float @default(0)
+  discount_approved_by Int?
+
   // MARKETING-002: Promotion Execution Engine attribution
   promotion_id       Int?
   promotion_type     String? // PERCENTAGE, FLAT, BOGO, BUNDLE, COMBO, FREE_GIFT, HAPPY_HOUR
@@ -1412,6 +1429,12 @@ model CmsSettings {
   // Kitchen Display. Hashed with bcrypt, same as User.hashedPin — never
   // stored or returned as plaintext.
   inventoryUnlockPinHash String?
+
+  // Owner-held discount key (bcrypt). A manager needs it to give a manual
+  // discount. Never returned to any client.
+  discountKeyHash String?
+  // Extra line(s) printed at the bottom of this branch's receipts.
+  receiptFooter   String?
 
   updatedAt DateTime @updatedAt
 
@@ -3277,4 +3300,18 @@ model CouponRedemption {
   coupon Coupon @relation(fields: [coupon_id], references: [id])
 
   @@index([coupon_id])
+}
+
+// One approval = one manual discount on one order.
+model DiscountApproval {
+  id              String    @id @default(uuid())
+  store_id        Int
+  percent         Float
+  approved_by     Int
+  cashier_id      Int
+  order_id        Int?      @unique
+  createdAt       DateTime  @default(now())
+  used_at         DateTime?
+
+  @@index([store_id, createdAt])
 }

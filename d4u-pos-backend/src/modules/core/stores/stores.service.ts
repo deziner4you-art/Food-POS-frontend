@@ -112,6 +112,46 @@ export class StoresService {
     });
   }
 
+  // What a branch prints on receipts and tickets. Set once per branch.
+  async getReceiptInfo(id: number) {
+    const store = await this.prisma.store.findUnique({
+      where: { id },
+      select: { id: true, name: true, address: true, landline: true, brand: { select: { name: true } } },
+    });
+    if (!store) throw new NotFoundException(`Store #${id} not found`);
+    const cms = await this.prisma.cmsSettings.findUnique({
+      where: { store_id: id },
+      select: { address: true, contactPhone: true, receiptFooter: true },
+    });
+    return {
+      store_id: store.id,
+      brand_name: store.brand?.name ?? '',
+      store_name: store.name,
+      address: cms?.address || store.address || '',
+      phone: cms?.contactPhone || store.landline || '',
+      footer: cms?.receiptFooter || '',
+    };
+  }
+
+  // Writes the store and its website settings together so both show the same.
+  async updateReceiptInfo(id: number, data: { address?: string; phone?: string; footer?: string }) {
+    const store = await this.prisma.store.findUnique({ where: { id }, select: { brand_id: true } });
+    if (!store) throw new NotFoundException(`Store #${id} not found`);
+    const address = data.address?.trim();
+    const phone = data.phone?.trim();
+    const footer = data.footer?.trim();
+    const cms = { address, contactPhone: phone, receiptFooter: footer };
+    await this.prisma.$transaction([
+      this.prisma.store.update({ where: { id }, data: { address, landline: phone } }),
+      this.prisma.cmsSettings.upsert({
+        where: { store_id: id },
+        create: { store_id: id, brand_id: store.brand_id, tax_percentage: 10, ...cms },
+        update: cms,
+      }),
+    ]);
+    return this.getReceiptInfo(id);
+  }
+
   async getStore(id: number, user?: any) {
     const store = await this.prisma.store.findUnique({
       where: { id },

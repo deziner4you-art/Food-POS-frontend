@@ -95,3 +95,16 @@ export async function consumeCoupon(
     },
   });
 }
+
+/** Gives the use back when the order it was spent on is cancelled or voided. Safe to call twice. */
+export async function releaseCoupon(db: any, args: { orderId?: number; onlineOrderId?: number }) {
+  const where = args.orderId ? { order_id: args.orderId } : { online_order_id: args.onlineOrderId };
+  const redemption = await db.couponRedemption?.findUnique({ where });
+  if (!redemption) return;
+  const { count } = await db.couponRedemption.deleteMany({ where: { id: redemption.id } });
+  if (count !== 1) return;
+  await db.coupon.updateMany({
+    where: { id: redemption.coupon_id, used_count: { gt: 0 } },
+    data: { used_count: { decrement: 1 } },
+  });
+}

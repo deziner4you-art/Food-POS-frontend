@@ -59,6 +59,9 @@ export interface OfflineKOT {
   totalAmount?: number;
   // Idempotency key: lets /pos-orders/sync-offline skip a KOT that was already synced.
   client_request_id?: string;
+  // Server-issued manual discount approval, and when the sale happened.
+  discount_approval_id?: string;
+  soldAt?: string;
   customer?: string;
   customerPhone?: string;
   customerAddress?: string;

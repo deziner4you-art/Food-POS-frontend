@@ -10,7 +10,8 @@ describe('POST /pos-orders idempotency + offline sync stock', () => {
     jest.clearAllMocks();
     inventory.deductForOrder.mockResolvedValue({ deducted: true });
     // constructor order: prisma, gateway, inventory, customers, pricing, tables
-    svc = new (PosOrdersService as any)(prisma, {}, inventory, {}, {}, {});
+    const pricing = { calculatePricing: jest.fn().mockResolvedValue({ total: 100, discount: 0, tax: 0, deliveryFee: 0 }) };
+    svc = new (PosOrdersService as any)(prisma, {}, inventory, {}, pricing, {});
   });
 
   it('a repeated submit with the same key returns the existing order and creates nothing', async () => {
@@ -31,6 +32,9 @@ describe('POST /pos-orders idempotency + offline sync stock', () => {
       businessDay: { findFirst: jest.fn().mockResolvedValue({ id: 3 }) },
       customer: { findUnique: jest.fn() },
       kOT: { create: jest.fn() },
+      store: { findUnique: jest.fn().mockResolvedValue({ brand_id: 1 }) },
+      // The product is not in the mocked catalog: a queued sale still syncs as it was.
+      product: { findMany: jest.fn().mockResolvedValue([]) },
     };
     prisma.$transaction.mockImplementation((fn: any) => fn(tx));
     const base = { store_id: 1, type: 'Take Away', status: 'NEW', totalAmount: 100, itemsData: JSON.stringify([{ id: 4, qty: 2, price: 50 }]) };

@@ -2,6 +2,8 @@
 
 | Sprint | Agent | Task | Status | Files | Pending | Known Issues | Next Step |
 |---|---|---|---|---|---|---|---|
+| 30.27 | Claude | Manager + owner-key discount, automatic promotions, per-branch receipt details, printer function | Tested on a local DB copy, NOT committed or deployed. Backend 122 suites / 1006 tests; POS 224 tests; POS and admin build | backend, POS, admin | Commit and deploy on owner's approval; test on a real printer | See Sprint 30.27 below | Has a DB migration |
+| 30.26 | Claude | Remaining items (coupon box, rider 2FA, 2FA setup screen, separate KDS login, stock once, small bugs) + local browser test round: server-side pricing for website orders, Chef KDS, waiter tablet, coupon release, force-settle stock | Tested locally, NOT committed or deployed. Backend 113 suites / 953 tests + build; POS 220 tests; all four frontends build | backend (online-orders, pos-orders, coupons, rider, subscription, entitlement, business-day, main.ts), POS, admin, rider, website | Commit and deploy on owner's approval | See Known Gaps below | Deploy backend before rider/website tags |
 | 30.25 | Claude | Close open items of 30.24: order idempotency, offline-sync stock, online-order stock by id, /users scoping, StoreManager token | Deployed — commit `b79a38a` | `prisma/schema.prisma` (`Order.client_request_id`, unique per store) + migration `20261217130000_order_client_request_id`; `pos-orders/{pos-orders.service,dto/create-pos-order.dto}.ts` (+`pos-orders.idempotency.spec.ts`); `online-orders.service.ts`; `core/users/{users.service,users.controller}.ts` (+`users.list-scope.spec.ts`); `d4u-pos-client/src/{App.tsx,db.ts,admin/StoreManager.tsx}` | Owner approval to commit/push/deploy; VPS `RECYCLE_BIN_MASTER_KEY` | Note: `GET /stores/:id` and `GET /users` were NOT actually public (live => 401); real gap was `GET /users` returning every tenant's users incl. PIN hashes to any logged-in user with auth.users.read | (1) POST /pos-orders accepts `client_request_id`: same key => existing order returned (`duplicate:true`), no second order/KOT/stock cut; unique index catches racing submits. POS sends a key stable per unchanged cart (reset on success; offline-fallback KOT reuses the failed attempt's key so sync skips it). (2) `/pos-orders/sync-offline` now deducts stock for synced orders (idempotent) and skips already-synced keys. (3) Online-order settle stock matches product by id first, name only as fallback. (4) `GET /users` scoped to caller brand (Super Admin all), cross-tenant brand/store filter => 403, null-brand users matched via store; all user responses strip `hashedPin`/TOTP fields. (5) pos-client `admin/StoreManager.tsx` (unused legacy) now sends the token. Backend jest 111 suites / 940 tests pass; builds pass. Still open: online-order deduction itself is not idempotent per order; legacy pos-client admin pages (Cms/Inventory/Menu/Recipe managers) also use token-less fetch (not imported anywhere). |
 | 30.24 | Claude | Bug round: Live Analytics zero revenue, unpaid orders in revenue, stock double-cut, public /stores, hardcoded master key | Deployed — commit `b79a38a` | `reports/reports.service.ts` (+`reports.revenue.spec.ts`), `inventory/inventory.service.ts` (+`inventory.deduct-once.spec.ts`), `pos-orders/pos-orders.service.ts` (void), `core/stores/{stores.service,stores.controller}.ts` (+`stores.public.spec.ts`, controller spec), `common/security/master-key.util.ts` (+spec), `d4u-admin/src/pages/{Dashboard,HQOverview}.tsx`, `d4u-pos-client/src/App.tsx` | Owner: set `RECYCLE_BIN_MASTER_KEY` on VPS .env BEFORE deploying (else recycle-bin restore is disabled) | Open: offline-synced POS orders never deduct stock; client retry of POST /pos-orders can create duplicate orders (no idempotency key); online-order deduction matches products by NAME; `/stores/:id` and `/users` public leaks from earlier audit; pos-client `admin/StoreManager.tsx` calls /stores mutations without token (legacy) | (1) Live Analytics showed 0: Dashboard expected an array but `/reports/brand/:id` returns `{stores:[...]}`; now reads `.stores`. '+14.5%' was hardcoded -> real day-over-day from new `yesterday_sales` (shows 'No paid sales yesterday' when none). (2) One revenue rule `REVENUE_ORDER_FILTER` = not VOIDED AND payment_status PAID, used by daily/branch-analytics (Owner App), brand overview (Live Analytics), weekly, top sellers => unpaid waiter T3 Rs715 excluded until settled; both screens now agree; voided count unaffected. (3) `deductForOrder` now idempotent (pg advisory lock + ledger marker), skips VOIDED / CANCELLED-KOT orders; voiding an order whose KOT is still NEW gives stock back once (`restoreForVoidedOrder`); held orders are client-only (Dexie) and never touched stock. (4) Anonymous `GET /stores` and `/stores/brands` return a whitelist only (id, name, location, address, map pin, contacts, status, brand id/name/currency); authenticated callers unchanged; POS branch-name fetch now sends the token. (5) `MASTER_2026` removed from code (backend + admin); key from env `RECYCLE_BIN_MASTER_KEY`, constant-time compare, fails closed (503) if unset; admin verifies via new `POST /stores/recycle-bin/verify-key` (throttled). Backend jest 109 suites / 933 tests pass; `nest build`, admin + POS builds pass. |
 | 30.23 | Claude | Google Authenticator (TOTP 2FA) + QR/manual discount coupons | Complete (local, NOT committed/pushed) | Backend: `common/security/totp.util.ts`, `core/auth/two-factor.service.ts`, `auth.{controller,service,module}.ts`, DTOs, `stores`/`subscription` step-up, `business/coupons/*`, `pos-orders/pricing.service.ts`, `pos-orders.service.ts`, `online-orders.service.ts`, `prisma/schema.prisma` + migration `20261217100000_totp_and_coupons`. Admin: `pages/SecuritySettings.tsx`, `pages/Coupons.tsx`, `App.tsx`, `ForgotPasswordModal.tsx`, `HQOverview.tsx`. POS: `components/QrScanner.tsx`, `App.tsx`, `ForgotPasswordModal.tsx` | Owner approval to commit/push/deploy | Open: website (online ordering) has no coupon input UI yet (backend supports it); rider app has no TOTP login field | (1) TOTP RFC 6238 (no new backend dep): per-user opt-in via Admin > Security (2FA), QR + manual key, 10 one-time recovery codes, replay guard, secret AES-256-GCM encrypted. Login, forgot-password reset and sensitive actions (delete brand/store, subscription renew/suspend) ask for the code only if the user enabled 2FA. (2) Coupons `D4U-XXXX-XXXX`: admin creates single/batch (<=500), printable QR sheet; POS payment modal redeems by QR scan (camera/jsQR), typed code, or USB scanner; atomic single-use claim inside order transaction; priced server-side with preview. Backend jest 105 suites / 918 tests pass, `nest build`, admin and POS builds pass. Gmail 535 error in Email Settings = invalid App Password (credential issue, not code). |
@@ -112,3 +114,97 @@ No drift, no regressions. `npx tsc --noEmit` exit 0. **No backend changes made t
 | CI/CD | Antigravity | Add Health Check Retry Loop to Backend Deployment Workflow | Completed | `.github/workflows/deploy-pos.yml` | None | None | Push and verify CI green checkmark |
 | Forgot Password | Claude | Email-OTP password reset for staff logins (Admin/POS/Rider) | Completed | Backend auth + mail module + migration `20261216090000_password_reset_otp`; 3 login screens + `ForgotPasswordModal.tsx` | None | Needs SMTP_* env vars on the server (see CHANGELOG_AI); migration must be run with `prisma migrate deploy` on production at deploy time; WhatsApp skipped (no free official route) | Await user approval before commit/deploy |
 | Brand SMTP | Claude | Per-brand Gmail/SMTP settings for rented portals (used by forgot-password OTP) | Completed | Backend `common/mail/*`, migration `20261216100000_brand_email_settings`, `d4u-admin/src/pages/EmailSettings.tsx`, `App.tsx` | None | Production needs `prisma migrate deploy` (2 new migrations) + `npm install` (nodemailer); set a stable `SMTP_SECRET_KEY` | Await user approval before commit/deploy |
+
+## Sprint 30.26 (2026-12-30)
+
+### Executive Summary
+Website checkout has a coupon box (server-priced preview), rider login accepts an authenticator code, the admin 2FA setup screen is redesigned, KDS (`/kitchen`) keeps its own login so POS and KDS can run in one browser, settling an online order books stock exactly once, and the listed small bugs are fixed.
+
+Root causes worth knowing:
+- Website coupons never applied: the order DTO did not declare `couponCode`, so validation stripped it.
+- Online settlement decremented recipe stock in its own loop and again through the POS order.
+- New brand admins were created with `role_id: 2` (Manager in the seeds); now `Brand Owner`, looked up by name.
+- `/admin/recipes` redirected because routes were chosen before brands had loaded.
+
+### Files Created/Modified
+See the 30.26 row above; `git status` lists them. New tests: `online-orders.settle-stock.spec.ts`, `pos-orders.settled-by.spec.ts`, owner-role cases in `subscription.service.spec.ts`.
+
+### DB changes
+None. No migration.
+
+### API changes
+- New public, rate-limited `POST /online-orders/coupon-preview` (writes nothing).
+- `POST /online-orders` accepts `couponCode`.
+- POS order list adds `delivery_info.settled_by_name`.
+
+### Behaviour changes
+- KDS users sign in once again after deploy.
+- The "Setup your SaaS" button on the admin login page is removed (it opened the POS; onboarding needs a Super Admin login).
+- Rider app always shows `Rs.`, whatever the brand currency field says.
+
+### Local end-to-end test (database copy `d4u_pos_e2e`, API on port 3902, Chrome)
+Website order with and without coupon -> POS accept -> KDS (chef, same browser as POS) -> ready -> rider accept -> POS print bill, dispatch -> rider delivered -> POS settle. Three parallel settle calls booked stock and cash once. Waiter pair, send, reload, logout. Admin direct `/admin/recipes`, 2FA enable and login, rider 2FA login, setup wizard new brand (owner got `Brand Owner`).
+
+### Found and fixed by that test
+- Website order prices came from the client; they are now read from the catalog. This also fixes campaign discounts being applied twice.
+- Chef accounts got 403 on `/business-day/current`, so their KDS was always empty.
+- Paired waiter tablets got 403 on every `pos-orders` route (module guard expected a numeric user id), so they could not send or list orders. Their orders are booked under the user who opened the day.
+- Cancelling or voiding an order now gives the coupon use back; admin force-settle takes recipe stock.
+- `/waiter` keeps its own tokens; the POS login "Waiter Terminal Login" button opens `/waiter`.
+- Rider buttons "(Simulate Arrive ...)" renamed to "Arrived at ...".
+- `trust proxy` set for local/private proxies.
+
+### Round 2 (same day): remaining gaps
+- POS cashier and waiter order prices now come from the catalog (`common/utils/catalog-price.util.ts`, shared with website orders): size price + add-ons (`modifier_ids`) + extra toppings (`topping_ids`, which are products). A till that sends no ids (old cached build) is never billed below catalog. Server pricing now also has the product category, so category campaigns apply on POS orders as the screen already showed.
+- Queued KOT orders (`sync-offline`): line prices and size come from the catalog; the size was previously dropped. The order total is still the amount the counter computed.
+- Chef KDS Inventory tab: `GET /inventory/items/:store_id` also accepts `kitchen.inventory_locks.read` (read only).
+- Tests: backend 114 suites / 958, POS 220, builds pass. Local browser/API test on a fresh copy: POS sale with size + add-on + topping + coupon, KOT sync, waiter order, camera QR coupon scan (fake camera), receipt layout, chef inventory, per-IP login limit with X-Forwarded-For, Manager -> Brand Owner role change.
+
+### Known Gaps
+- Manual % discount typed by a cashier is shown on the till and receipt but `POST /pos-orders` does not apply it (older behaviour, needs a decision on who may discount).
+- `sync-offline` order totals are client-computed.
+- Receipt header address/phone and footer are hardcoded in `PrintTemplates.tsx`; the order number line was empty on the Pay receipt.
+- Brand admins created earlier still hold `Manager`: Super Admin, Admin > Staff & Permissions > edit user > Role = Brand Owner.
+- The API reverse proxy config is not in this repo. On the VPS the proxy block needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- No `VITE_GOOGLE_MAPS_API_KEY` in the repo or workflows: the rider map shows its GPS fallback unless the server build has the key. Live maps, a physical printer and a phone camera were not tested.
+
+### Next Recommendations
+Commit, tag the live commit for rollback, push the branch (backend, POS, admin), then rider and website tags.
+
+## Sprint 30.27 (2026-12-31)
+
+### Behaviour
+- **Manual discount:** the owner sets a key per branch (Admin > Store Info & Discount Key). A Manager / Branch Manager enters it at the till (plus their phone and PIN when a cashier is logged in). The approval is one-time, expires in 30 minutes, and is bound to the branch and cashier. No key set = no discounts. Lines that already have a promotion get no extra manual discount.
+- **Promotions:** applied by the server automatically, per channel (`published_pos` / `published_web`). The scheduled-discount cron never worked (missing `brand_id`); fixed.
+- **Money:** order, receipt and cash flow use the server price. Counter cash sales now write a `CASH_IN` cash-flow row (void writes `CASH_OUT`), so **expected cash at day close now includes them**.
+- **Offline:** queued sales are re-priced by the server on sync. New discounts and coupons cannot be given offline.
+- **Receipt details:** address, phone, footer per branch; fake placeholders removed.
+- **Printing:** browser print, or direct ESC/POS over USB / serial (Chrome or Edge, https or localhost). Direct mode prints non-ASCII text (Urdu) as `?`. Not yet tried on a real printer.
+- Also fixed: offline-sync error handler referenced an out-of-scope variable.
+
+### DB change (needed before running this code)
+Migration `20261231090000_discount_key_receipt_info` (additive): `CmsSettings.discountKeyHash`, `receiptFooter`; `Order.manual_discount`, `discount_approved_by`; table `DiscountApproval`. Run `npx prisma migrate deploy`. It has been applied ONLY to the local copy `d4u_pos_t3027`, not to `d4u_pos_db` or production.
+
+### API changes
+`POST /discounts/approve`, `GET|PUT /discounts/key/:storeId`, `GET|PATCH /stores/:id/receipt-info`, `POST /pos-orders/quote`. `POST /pos-orders` ignores the client `discount` and accepts `discount_approval_id`, `cash_amount`.
+
+### Verification
+Automated tests and builds above, plus API and browser runs on the DB copy: approval, promotion, void, offline sale + sync, split payment, coupon with discount, waiter settle, delivery bill reprint, receipt details, test print. Order, receipt and cash flow matched in each. Not tested: a real printer.
+
+### Found and fixed in the second test round
+- Cashiers never received the promotion list (`GET /marketing/campaign` needs `crm.view`), so an offline sale skipped the promotion and the server then recorded less than the till took. The POS now uses `/marketing/campaign/visible` and caches it.
+- Menu create / update / duplicate / delete had no brand check; now bound to the menu's brand (`catalog.menu-access.spec.ts`).
+- Delivery bill reprint showed the coupon inside "promo discounts".
+- Catalog had no brand check on product, category, category-group, modifier and availability-rule routes (also true of the live code). Added `catalog-brand.guard.ts` (`CatalogBrandGuard`, `@OwnedId`); the category-group list is limited to the caller's brand. Cross-brand API test on the DB copy: 25 foreign requests all 403, own-brand CRUD and the public store menu work. Admin Menu Builder was not re-tested in the browser.
+- Offline till gave no promotion on size variants / add-on products while the server did (`cartEngine.ts`, unit test `cartEngine.promo.test.ts`; not re-tested in the browser).
+- CMS banner / settings writes, the KDS inventory PIN check, `cash-flow`, `deal/calculate` and product-request approve / publish had no brand or branch check. Fixed: Super Admin any branch, brand owners their brand, other staff their own branch (brand-wide banners need a brand-level role). Cash-flow rows are now recorded against the signed-in user, not the `user_id` sent by the client. Unit tests `cms/tenant-scope.spec.ts`; cross-brand API test on the DB copy passed. Admin screens not re-tested in the browser.
+
+### Open items
+- Owner details were public: `GET /cms/settings` and `GET /marketing/campaign/visible` returned the full store row (owner name, phone, email) without login. Both now send a fixed list of public columns (`cms/public-settings.spec.ts`; checked against every GET route on the DB copy, stores 1 and 55). The live server still returns them until this is deployed.
+- Public responses no longer carry product `cost` / `margin_pct` (`common/interceptors/public-cost.interceptor.ts`, every `@Public()` route). Public order tracking returns progress only: no phone, address or notes, first name only. Removed the unused public `GET /online-orders/addresses/:customerId` (any address by counting ids).
+- **Website customer PIN** (owner chose PIN): login is phone + 4-6 digit PIN, 5 wrong tries lock for 15 minutes, session 30 days and ended by a PIN reset. New numbers set their own PIN; numbers already on file get a 6-digit one from the branch (POS > CRM > "Website PIN"). History, addresses, favourites and loyalty redemption need that session (staff of the brand still work from the POS). `POST /customers` is no longer public. Migration `20261231120000_customer_web_pin` (additive table `CustomerWebPin`). Endpoints: `auth/login` and `auth/register` take `pin`; `POST /online-orders/web-pin {phone}`.
+- Open: customers cannot change their own PIN; website checkout with loyalty points not re-tested in the browser; POS > CRM shows no customers on a store whose package lacks the CRM module (the PIN box works there).
+- Decision: Super Admin can save another brand's menu but the list only shows their own brand (needs a brand switch in Admin).
+- Decision: admin / manager panel for the Manager role.
+- Decision: waiter tablet pairing uses the cashier's one-time PIN only, no per-waiter PIN.
+- "Open Screen" now opens the kitchen sign-in and leaves the POS tab logged in (resolved in 30.26).

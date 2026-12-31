@@ -31,6 +31,7 @@ import EmailSettings from './pages/EmailSettings';
 
 import { Megaphone, ShieldCheck, ChevronLeft, ChevronRight, Building2, Mail, Ticket } from 'lucide-react';
 import SecuritySettings from './pages/SecuritySettings';
+import StoreInfoSettings from './pages/StoreInfoSettings';
 import Coupons from './pages/Coupons';
 import { Toaster } from 'react-hot-toast';
 
@@ -92,6 +93,10 @@ function AdminLayout({ children, onLogout, user, forceBootstrap }: { children: R
   // Every signed-in admin user can protect their own account with Google Authenticator.
   if (!forceBootstrap) {
     navItems.push({ path: '/security', label: 'Security (2FA)', icon: ShieldCheck, color: 'text-emerald-400', bg: 'bg-emerald-500/20' });
+  }
+
+  if (!forceBootstrap && ['Super Admin', 'Brand Owner', 'Business Owner', 'Branch Owner'].includes(user?.role)) {
+    navItems.push({ path: '/store-info', label: 'Store Info & Discount Key', icon: Store, color: 'text-orange-300', bg: 'bg-orange-500/20' });
   }
 
   if (!forceBootstrap && !isBranchEntered && ['Super Admin', 'Brand Owner', 'Business Owner'].includes(user?.role)) {
@@ -218,8 +223,14 @@ function ModuleBlocked({ title, detail }: { title: string; detail: string }) {
 
 
 function MainApp({ user, handleLogout }: { user: any, handleLogout: () => void }) {
-  const { isBranchEntered, brands } = useAdminContext();
-  
+  const { isBranchEntered, brands, brandsLoaded } = useAdminContext();
+
+  // Until brands arrive we cannot tell a brand-new install from a loading one;
+  // routing now would redirect direct links such as /admin/recipes to "/".
+  if (!brandsLoaded) {
+    return <div className="h-screen bg-slate-900 flex items-center justify-center text-white">Loading System...</div>;
+  }
+
   if (brands.length === 0) {
     return (
       <Routes>
@@ -253,6 +264,7 @@ function MainApp({ user, handleLogout }: { user: any, handleLogout: () => void }
         <Route path="/saas" element={<SuperAdmin />} />
         <Route path="/email-settings" element={<EmailSettings />} />
         <Route path="/security" element={<SecuritySettings />} />
+          <Route path="/store-info" element={<StoreInfoSettings />} />
         <Route path="/branches" element={<StoreManager />} />
         <Route path="/recycle-bin" element={<RecycleBin />} />
         <Route path="/health" element={<HealthDashboard />} />
@@ -378,12 +390,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, [user]);
 
-  // Allow /setup to load without waiting for settings or auth
-  const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
-  const isSetupRoute = currentPath === '/setup' || currentPath === '/admin/setup';
-
-  if (isSetupRoute) return <BrowserRouter basename="/admin"><Routes><Route path="/setup" element={<SetupWizard />} /></Routes></BrowserRouter>;
-
   if (!settings) return <div className="h-screen bg-slate-900 flex items-center justify-center text-white">Loading System...</div>;
 
   // Enforce Login for Admin Panel (Backend APIs always require JWT)
@@ -414,7 +420,7 @@ export default function App() {
             <div>
               <label className="block text-xs font-bold text-slate-400 mb-1">Secure PIN</label>
               <input 
-                type="password" 
+                type="password" autoComplete="new-password" 
                 value={pin}
                 onChange={e => setPin(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white focus:border-[#ec4899] outline-none tracking-widest" 
@@ -447,16 +453,6 @@ export default function App() {
               Access HQ
             </button>
 
-            <div className="mt-6 text-center border-t border-slate-700 pt-6">
-              <p className="text-slate-400 text-sm mb-2">New Restaurant Client?</p>
-              <button 
-                type="button" 
-                onClick={() => window.location.href = '/setup'}
-                className="w-full bg-slate-800 hover:bg-slate-700 text-[#4edea3] border border-[#4edea3]/30 font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
-              >
-                <ShieldCheck size={18} /> Setup your SaaS
-              </button>
-            </div>
           </form>
         </div>
         {showForgot && <ForgotPasswordModal backendUrl={BACKEND_URL} onClose={() => setShowForgot(false)} />}

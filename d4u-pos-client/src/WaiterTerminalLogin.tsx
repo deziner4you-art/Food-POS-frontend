@@ -1,3 +1,4 @@
+import { storeTokens } from './pos/session';
 import React, { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { Lock, Navigation } from 'lucide-react';
@@ -43,7 +44,7 @@ export default function WaiterTerminalLogin({ onAuthenticated }: Props) {
           // Lets this tablet call JWT-gated REST endpoints (e.g. POST
           // /pos-orders to send an order) — without this, every such call
           // 401s since terminal pairing itself never issued a token before.
-          if (response.access_token) localStorage.setItem('d4u_pos_token', response.access_token);
+          if (response.access_token) storeTokens(response.access_token);
           onAuthenticated({
             name: response.waiter_name || response.device_name || 'Waiter Tablet',
             role: 'Waiter',
@@ -71,7 +72,7 @@ export default function WaiterTerminalLogin({ onAuthenticated }: Props) {
       if (response && response.success) {
         toast.success('Connected to POS successfully!');
         localStorage.setItem(SESSION_ID_KEY, String(response.session_id));
-        if (response.access_token) localStorage.setItem('d4u_pos_token', response.access_token);
+        if (response.access_token) storeTokens(response.access_token);
         onAuthenticated({
           name: response.waiter_name || deviceName || 'Waiter Tablet',
           role: 'Waiter',

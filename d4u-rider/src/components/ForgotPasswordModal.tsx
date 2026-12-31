@@ -87,8 +87,8 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
           <form onSubmit={resetPin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {info && <p style={{ margin: 0, color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: 8, fontSize: 12, textAlign: 'center' }}>{info}</p>}
             <input style={{ ...input, letterSpacing: 8, textAlign: 'center', fontSize: 20 }} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" inputMode="numeric" required autoFocus />
-            <input style={input} type="password" value={newPin} onChange={e => setNewPin(e.target.value)} placeholder="New password / PIN" required />
-            <input style={input} type="password" value={confirmPin} onChange={e => setConfirmPin(e.target.value)} placeholder="Confirm new password / PIN" required />
+            <input style={input} type="password" autoComplete="new-password" value={newPin} onChange={e => setNewPin(e.target.value)} placeholder="New password / PIN" required />
+            <input style={input} type="password" autoComplete="new-password" value={confirmPin} onChange={e => setConfirmPin(e.target.value)} placeholder="Confirm new password / PIN" required />
             {error && <p style={{ margin: 0, color: '#dc2626', fontSize: 13, textAlign: 'center' }}>{error}</p>}
             <button type="submit" style={btn} disabled={busy || otp.length !== 6}>{busy ? 'Saving…' : 'Reset password'}</button>
             <button type="button" style={link} onClick={() => sendCode()} disabled={busy}>Resend code</button>

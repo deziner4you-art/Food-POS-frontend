@@ -1,8 +1,39 @@
 import { BACKEND_URL } from '../config/backend';
 
-const DEVICE_ID_KEY = 'd4u_pos_device_id';
-const TOKEN_KEY = 'd4u_pos_token';
-const REFRESH_TOKEN_KEY = 'd4u_pos_refresh_token';
+// The POS ("/"), KDS ("/kitchen") and waiter tablet ("/waiter") are one build on
+// one origin, so they share localStorage. Each keeps its own tokens and device
+// id, which lets one browser stay signed in to all with different accounts. The
+// app is chosen by the URL the page was loaded on.
+export const IS_KDS = typeof window !== 'undefined' && /^\/kitchen\/?$/.test(window.location?.pathname ?? '');
+
+export const IS_WAITER = typeof window !== 'undefined' && /^\/waiter\/?$/.test(window.location?.pathname ?? '');
+
+const KEYS = {
+  waiter: { device: 'd4u_waiter_auth_device_id', token: 'd4u_waiter_token', refresh: 'd4u_waiter_refresh_token' },
+  pos: { device: 'd4u_pos_device_id', token: 'd4u_pos_token', refresh: 'd4u_pos_refresh_token' },
+  kds: { device: 'd4u_kds_device_id', token: 'd4u_kds_token', refresh: 'd4u_kds_refresh_token' },
+};
+const { device: DEVICE_ID_KEY, token: TOKEN_KEY, refresh: REFRESH_TOKEN_KEY } = IS_KDS ? KEYS.kds : IS_WAITER ? KEYS.waiter : KEYS.pos;
+
+// Tablets paired before the waiter had its own key kept their token in the POS one.
+if (IS_WAITER && !localStorage.getItem(TOKEN_KEY)) {
+  try {
+    const old = localStorage.getItem(KEYS.pos.token) ?? '';
+    if (JSON.parse(atob(old.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'Waiter') {
+      localStorage.setItem(TOKEN_KEY, old);
+    }
+  } catch { /* no token to carry over */ }
+}
+
+export const getAccessToken = () => localStorage.getItem(TOKEN_KEY) ?? '';
+
+/** A Chef who signs in on the POS link is handed over to the KDS session, leaving the POS one alone. */
+export function storeKdsSession(user: unknown, accessToken: string, refreshToken?: string) {
+  localStorage.setItem(KEYS.kds.device, getDeviceId()); // the refresh token is bound to this device id
+  localStorage.setItem(KEYS.kds.token, accessToken);
+  if (refreshToken) localStorage.setItem(KEYS.kds.refresh, refreshToken);
+  localStorage.setItem('d4u_kds_user', JSON.stringify(user));
+}
 
 /**
  * Stable per-device identifier the backend's refresh-token rotation ties

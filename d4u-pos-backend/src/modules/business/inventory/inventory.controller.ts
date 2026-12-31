@@ -87,7 +87,8 @@ export class InventoryController {
   // real live usage or dormant code -- exactly the ambiguity #2R-G1b1 was
   // told not to guess through). Left calling the pre-existing (broken)
   // validateTenantAccess, unchanged, pending a business decision (#2R-G1b2).
-  @RequirePermissions('inventory.products.read')
+  // Any-of: the KDS Inventory tab (chef) reads this list; it cannot write.
+  @RequirePermissions('inventory.products.read', 'kitchen.inventory_locks.read')
   @Get('items/:store_id')
   async getInventoryItems(
     @CurrentUser() user: any,

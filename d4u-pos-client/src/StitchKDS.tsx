@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from 'framer-motion'; // using framer-motion 
 import { ShieldAlert, Check } from 'lucide-react';
 import { customConfirm } from './utils/alerts';
 import { apiFetch } from './pos/api';
+import { getAccessToken } from './pos/session';
 import { isKotEligible } from './utils/kotEligibility';
 
 import Sidebar from './kds/components/Sidebar';
@@ -311,7 +312,7 @@ export default function KitchenDisplay({ currentUser, onLogout }: { currentUser?
     const storeId = currentUser?.store_id;
     if (!isValidPosIntegerId(storeId)) return;
     const joinRoom = () => {
-      const token = localStorage.getItem('d4u_pos_token');
+      const token = getAccessToken();
       socket.emit('join_store', { store_id: storeId });
       if (token) {
         socket.emit('join_kds_store', { store_id: storeId, token });
@@ -943,7 +944,7 @@ export default function KitchenDisplay({ currentUser, onLogout }: { currentUser?
                 <form onSubmit={handleChefLogin} className="space-y-4">
                   <div>
                     <input 
-                      type="password" 
+                      type="password" autoComplete="new-password" 
                       placeholder="Enter PIN" 
                       value={pinCode}
                       onChange={e => setPinCode(e.target.value)}
@@ -994,7 +995,7 @@ export default function KitchenDisplay({ currentUser, onLogout }: { currentUser?
                 <form onSubmit={handleInventoryPinUnlock} className="space-y-4">
                   <div>
                     <input
-                      type="password"
+                      type="password" autoComplete="new-password"
                       placeholder="Enter PIN"
                       value={inventoryPinCode}
                       onChange={e => setInventoryPinCode(e.target.value)}

@@ -1,9 +1,11 @@
-import { Controller, Post, Body } from '@nestjs/common';
+import { Controller, Post, Body, UseGuards } from '@nestjs/common';
+import { CatalogBrandGuard } from '../catalog/catalog-brand.guard';
 import { RequirePermissions } from '../../../common/decorators';
 import { DealService } from './deal.service';
 import { CalculateDealDto } from './dto';
 
 @Controller('deal')
+@UseGuards(CatalogBrandGuard)
 export class DealController {
   constructor(private readonly dealService: DealService) {}
 

@@ -51,4 +51,8 @@ export class CreateOnlineOrderDto {
   // re-caps this against the real balance/eligible amount server-side.
   @IsOptional()
   redeem_points?: number;
+
+  // Must be declared here: the global ValidationPipe whitelist strips it otherwise.
+  @IsOptional()
+  couponCode?: string;
 }

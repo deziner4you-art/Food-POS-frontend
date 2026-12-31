@@ -5,6 +5,7 @@ import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AppGateway } from '../../../app.gateway';
 import { PricingService } from '../pos-orders/pricing.service';
 import { CustomersService } from '../customers/customers.service';
+import { InventoryService } from '../inventory/inventory.service';
 
 // Task #2Q-B3: PATCH /online-orders/:id now enforces that a caller whose
 // real, DB-resolved role is Rider may only progress a delivery they've
@@ -31,7 +32,7 @@ describe('OnlineOrdersService.updateOrderStatus — Rider ownership (Task #2Q-B3
 
   beforeEach(async () => {
     prisma = {
-      onlineOrder: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+      onlineOrder: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       order: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
       user: { findUnique: jest.fn() },
       orderEventLog: { create: jest.fn() },
@@ -51,6 +52,7 @@ describe('OnlineOrdersService.updateOrderStatus — Rider ownership (Task #2Q-B3
         { provide: AppGateway, useValue: gateway },
         { provide: PricingService, useValue: {} },
         { provide: CustomersService, useValue: {} },
+        { provide: InventoryService, useValue: { deductForOrder: jest.fn() } },
       ],
     }).compile();
 
@@ -147,7 +149,7 @@ describe('OnlineOrdersService.getOrdersByPhone — tenant isolation (Task #2Q-D1
 
   beforeEach(async () => {
     prisma = {
-      onlineOrder: { findMany: jest.fn() },
+      onlineOrder: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       store: { findUnique: jest.fn() },
     };
 
@@ -158,6 +160,7 @@ describe('OnlineOrdersService.getOrdersByPhone — tenant isolation (Task #2Q-D1
         { provide: AppGateway, useValue: { broadcast: jest.fn() } },
         { provide: PricingService, useValue: {} },
         { provide: CustomersService, useValue: {} },
+        { provide: InventoryService, useValue: { deductForOrder: jest.fn() } },
       ],
     }).compile();
 
@@ -232,7 +235,7 @@ describe('OnlineOrdersService.updateOrderStatus — State Machine Hardening (Fin
 
   beforeEach(async () => {
     prisma = {
-      onlineOrder: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+      onlineOrder: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       order: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
       user: { findUnique: jest.fn().mockResolvedValue({ role: { name: 'Cashier' } }) },
       orderEventLog: { create: jest.fn() },
@@ -247,6 +250,7 @@ describe('OnlineOrdersService.updateOrderStatus — State Machine Hardening (Fin
         { provide: AppGateway, useValue: gateway },
         { provide: PricingService, useValue: {} },
         { provide: CustomersService, useValue: {} },
+        { provide: InventoryService, useValue: { deductForOrder: jest.fn() } },
       ],
     }).compile();
 

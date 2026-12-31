@@ -3,6 +3,7 @@ import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { BACKEND_URL } from './hooks/useStoreData';
+import { customerHeaders } from './utils/customerSession';
 import BranchSelectorModal from './components/BranchSelectorModal';
 import { customSuccess, customAlert } from './utils/alerts';
 import PublicLayout, { type PublicOutletContext } from './routes/PublicLayout';
@@ -233,6 +234,8 @@ function AccountRoute() {
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
   const [needsName, setNeedsName] = useState(false);
+  const [pin, setPin] = useState('');
+  const [pinAgain, setPinAgain] = useState('');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
@@ -241,8 +244,12 @@ function AccountRoute() {
   useEffect(() => {
     if (!loggedInUser) return;
     if (!storeId) return;
-    fetch(`${BACKEND_URL}/online-orders/auth/history/${loggedInUser.phone}?store_id=${storeId}`)
-      .then((res) => res.json())
+    fetch(`${BACKEND_URL}/online-orders/auth/history/${loggedInUser.phone}?store_id=${storeId}`, { headers: customerHeaders() })
+      .then((res) => {
+        // Session expired or the branch reset the PIN: sign in again.
+        if (res.status === 401) logout();
+        return res.json();
+      })
       .then((data) => {
         if (!data.success) return;
         // POS Order and website OnlineOrder are different Prisma models with
@@ -293,8 +300,14 @@ function AccountRoute() {
     e.preventDefault();
     setAuthLoading(true);
     setAuthError('');
-    const result = await loginOrRegister(phone, needsName ? name : undefined);
+    if (needsName && pin !== pinAgain) {
+      setAuthError('The two PINs do not match.');
+      setAuthLoading(false);
+      return;
+    }
+    const result = await loginOrRegister(phone, pin, needsName ? name : undefined);
     setAuthLoading(false);
+    if (result.success) { setPin(''); setPinAgain(''); }
     if (!result.success) {
       if (result.needsName) setNeedsName(true);
       else setAuthError(result.message || 'Something went wrong.');
@@ -307,7 +320,7 @@ function AccountRoute() {
         <div className="bg-[#16130B] border border-white/10 rounded-3xl p-6">
           <h3 className="text-xl font-black text-white mb-1">{needsName ? 'Create Account' : 'Sign In'}</h3>
           <p className="text-sm text-gray-400 mb-6">
-            {needsName ? 'Looks like you are new! Enter your name to continue.' : 'Enter your phone number to view your account.'}
+            {needsName ? 'Looks like you are new! Enter your name and repeat your new PIN.' : 'Enter your phone number and PIN. New here? Choose a 4 to 6 digit PIN. Ordered before? Ask the branch for your PIN.'}
           </p>
           {authError && <div className="p-3 mb-4 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-sm rounded-lg text-center">{authError}</div>}
           <form onSubmit={handleAuthSubmit} className="space-y-4">
@@ -315,6 +328,10 @@ function AccountRoute() {
               <input type="text" value={name} onChange={(e) => setName(e.target.value)} required placeholder="Full Name" className="w-full bg-[#1A1A1D] text-white rounded-xl px-4 py-3 border border-white/10 focus:border-[#D4AF37] outline-none" />
             )}
             <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required disabled={needsName} placeholder="Phone Number" className="w-full bg-[#1A1A1D] text-white rounded-xl px-4 py-3 border border-white/10 focus:border-[#D4AF37] outline-none disabled:opacity-50" />
+            <input type="password" inputMode="numeric" autoComplete="off" pattern="[0-9]{4,6}" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} required placeholder="PIN (4 to 6 digits)" className="w-full bg-[#1A1A1D] text-white rounded-xl px-4 py-3 border border-white/10 focus:border-[#D4AF37] outline-none" />
+            {needsName && (
+              <input type="password" inputMode="numeric" autoComplete="off" maxLength={6} value={pinAgain} onChange={(e) => setPinAgain(e.target.value.replace(/\D/g, ''))} required placeholder="Repeat PIN" className="w-full bg-[#1A1A1D] text-white rounded-xl px-4 py-3 border border-white/10 focus:border-[#D4AF37] outline-none" />
+            )}
             <button type="submit" disabled={authLoading} className="w-full bg-[#D4AF37] text-black font-black py-3 rounded-xl disabled:opacity-50">
               {authLoading ? 'Loading...' : needsName ? 'Create Account' : 'Continue'}
             </button>

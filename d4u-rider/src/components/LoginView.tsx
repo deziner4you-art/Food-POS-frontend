@@ -14,6 +14,9 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showForgot, setShowForgot] = useState(false);
+  // Shown only after the server says this account has Google Authenticator on.
+  const [needTotp, setNeedTotp] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,10 +27,14 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
       const res = await fetch(`${BACKEND_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, pin }),
+        body: JSON.stringify({ phone, pin, ...(needTotp && totpCode ? { totp_code: totpCode.trim() } : {}) }),
       });
 
       const data = await res.json();
+      if (!res.ok && data.code === 'TOTP_REQUIRED') {
+        setNeedTotp(true);
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.message || 'Login failed');
       }
@@ -99,7 +106,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
             <input
               type="tel"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => { setPhone(e.target.value); setNeedTotp(false); setTotpCode(''); }}
               placeholder="Phone number"
               className="w-full bg-slate-900/50 border border-slate-700 focus:border-[#fbbf24] rounded-2xl px-5 py-4 text-white placeholder-slate-600 outline-none transition-all font-medium text-lg shadow-inner"
               required
@@ -109,7 +116,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           <div>
             <label className="text-[10px] font-black tracking-widest text-white uppercase ml-1 block mb-2 mt-4">Security PIN</label>
             <input
-              type="password"
+              type="password" autoComplete="new-password"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               placeholder="••••"
@@ -117,6 +124,25 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
               required
             />
           </div>
+
+          {needTotp && (
+            <div>
+              <label htmlFor="totp-code" className="text-[10px] font-black tracking-widest text-white uppercase ml-1 block mb-2 mt-4">Authenticator Code</label>
+              <input
+                id="totp-code"
+                type="text"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                placeholder="6-digit code"
+                autoComplete="one-time-code"
+                maxLength={20}
+                autoFocus
+                required
+                className="w-full bg-slate-900/50 border border-slate-700 focus:border-[#fbbf24] rounded-2xl px-5 py-4 text-white placeholder-slate-600 outline-none transition-all font-black text-xl tracking-[0.3em] shadow-inner text-center"
+              />
+              <p className="text-slate-400 text-xs mt-2 ml-1">Open Google Authenticator and enter the code (or a recovery code).</p>
+            </div>
+          )}
 
           <div className="text-right">
             <button type="button" onClick={() => setShowForgot(true)} className="text-xs text-slate-400 underline">Forgot PIN?</button>

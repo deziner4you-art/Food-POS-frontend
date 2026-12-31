@@ -531,7 +531,7 @@ export default function StaffPermissions() {
                       <label className="block text-xs font-bold text-slate-400 mb-2">
                         PIN / Password {editingUser ? '(leave blank to keep)' : '*'}
                       </label>
-                      <input type="password" value={pin} onChange={e => setPin(e.target.value)}
+                      <input type="password" autoComplete="new-password" value={pin} onChange={e => setPin(e.target.value)}
                         className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white outline-none focus:border-indigo-500 tracking-widest"
                         placeholder="e.g. 1234" />
                     </div>
@@ -601,7 +601,7 @@ export default function StaffPermissions() {
                     <label className="block text-xs font-bold text-slate-400 mb-2">
                       PIN / Password {editingUser ? '(leave blank to keep)' : '*'}
                     </label>
-                    <input type="password" value={pin} onChange={e => setPin(e.target.value)}
+                    <input type="password" autoComplete="new-password" value={pin} onChange={e => setPin(e.target.value)}
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white outline-none focus:border-indigo-500 tracking-widest"
                       placeholder="e.g. 1234" />
                   </div>

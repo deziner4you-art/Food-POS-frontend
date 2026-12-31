@@ -329,6 +329,16 @@ export class SubscriptionService {
     const pkg = await this.prisma.package.findUnique({ where: { id: data.package_id } });
     if (!pkg) throw new BadRequestException('Package not found');
 
+    // The brand's first user must hold an owner role. Resolve it by name (ids
+    // differ between databases) and before anything is written.
+    let ownerRole: { id: number } | null = null;
+    if (data.admin_user?.password) {
+      ownerRole =
+        (await this.prisma.role.findFirst({ where: { name: 'Brand Owner' } })) ??
+        (await this.prisma.role.findFirst({ where: { name: 'Business Owner' } }));
+      if (!ownerRole) throw new BadRequestException('Owner role is missing. Please seed the roles first.');
+    }
+
     // 1. Create Brand
     const brand = await this.prisma.brand.create({
       data: {
@@ -377,7 +387,7 @@ export class SubscriptionService {
     });
 
     // 4. Create Admin User
-    if (data.admin_user?.password) {
+    if (data.admin_user?.password && ownerRole) {
       const hashedPassword = await bcrypt.hash(data.admin_user.password, 10);
       await this.prisma.user.create({
         data: {
@@ -386,7 +396,7 @@ export class SubscriptionService {
           name: data.admin_user.name,
           phone: data.admin_user.phone,
           hashedPin: hashedPassword,
-          role_id: 2 // Business Owner (assuming 2)
+          role_id: ownerRole.id
         }
       });
     }

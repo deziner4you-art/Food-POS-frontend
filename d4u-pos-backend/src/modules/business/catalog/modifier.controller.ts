@@ -1,9 +1,12 @@
+import { UseGuards } from '@nestjs/common';
+import { CatalogBrandGuard, OwnedId } from './catalog-brand.guard';
 import {
   Controller, Get, Post, Patch, Delete, Body, Param, ParseIntPipe, Query,
 } from '@nestjs/common';
 import { RequirePermissions } from '../../../common/decorators';
 import { ModifierService } from './modifier.service';
 
+@UseGuards(CatalogBrandGuard)
 @Controller('catalog/modifiers')
 export class ModifierController {
   constructor(private readonly service: ModifierService) {}
@@ -17,6 +20,7 @@ export class ModifierController {
     return this.service.getModifierGroups(Number(store_id), sort_by, sort_dir);
   }
 
+  @OwnedId('modifierGroup')
   @RequirePermissions('catalog.view')
   @Get('groups/:id')
   getGroup(@Param('id', ParseIntPipe) id: number) {
@@ -29,12 +33,14 @@ export class ModifierController {
     return this.service.createModifierGroup(body);
   }
 
+  @OwnedId('modifierGroup')
   @RequirePermissions('catalog.update')
   @Patch('groups/:id')
   updateGroup(@Param('id', ParseIntPipe) id: number, @Body() body: any) {
     return this.service.updateModifierGroup(id, body);
   }
 
+  @OwnedId('modifierGroup')
   @RequirePermissions('catalog.delete')
   @Delete('groups/:id')
   deleteGroup(@Param('id', ParseIntPipe) id: number) {
@@ -50,12 +56,14 @@ export class ModifierController {
     return this.service.createModifier(body);
   }
 
+  @OwnedId('modifier')
   @RequirePermissions('catalog.update')
   @Patch(':id')
   updateModifier(@Param('id', ParseIntPipe) id: number, @Body() body: any) {
     return this.service.updateModifier(id, body);
   }
 
+  @OwnedId('modifier')
   @RequirePermissions('catalog.delete')
   @Delete(':id')
   deleteModifier(@Param('id', ParseIntPipe) id: number) {

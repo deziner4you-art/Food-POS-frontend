@@ -11,7 +11,10 @@ import {
   UploadedFile,
   Query,
 } from '@nestjs/common';
-import { RequirePermissions, Public, RequireModule } from '../../../common/decorators';
+import { RequirePermissions, Public, RequireModule, CurrentUser } from '../../../common/decorators';
+import { PrismaService } from '../../../database/prisma/prisma.service';
+import { assertStoreInScope } from '../../../common/utils/store-role.util';
+import { assertBannerWrite } from './cms-access';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
@@ -49,7 +52,10 @@ const bannerStorage = diskStorage({
 @Controller('cms')
 @RequireModule('CMS')
 export class CmsController {
-  constructor(private readonly cmsService: CmsService) {}
+  constructor(
+    private readonly cmsService: CmsService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   // --- Banners ---
   // store_id (when known -- the public website always knows its own store)
@@ -73,11 +79,18 @@ export class CmsController {
   @RequirePermissions('system.create')
   @Post('banners')
   @UseInterceptors(FileInterceptor('image', { storage: bannerStorage }))
-  createBanner(
+  async createBanner(
+    @CurrentUser() user: any,
     @UploadedFile() file: any, // Express.Multer.File
     @Body() body: CreateBannerDto,
   ) {
     const imageUrl = file ? `/uploads/${file.filename}` : body.imageUrl;
+
+    const targets = normalizeStoreIds(body.target_store_ids);
+    await assertBannerWrite(this.prisma, user, {
+      brandId: body.brand_id ? parseInt(body.brand_id) : undefined,
+      targets,
+    });
 
     return this.cmsService.createBanner({
       brand_id: body.brand_id ? parseInt(body.brand_id) : undefined,
@@ -88,7 +101,7 @@ export class CmsController {
       buttonText: body.buttonText,
       isActive: body.isActive === 'true' || body.isActive === true,
       displayOrder: body.displayOrder ? parseInt(body.displayOrder) : 0,
-      target_store_ids: normalizeStoreIds(body.target_store_ids),
+      target_store_ids: targets,
     });
   }
 
@@ -98,7 +111,8 @@ export class CmsController {
   @RequirePermissions('system.update')
   @Patch('banners/:id')
   @UseInterceptors(FileInterceptor('image', { storage: bannerStorage }))
-  updateBanner(
+  async updateBanner(
+    @CurrentUser() user: any,
     @Param('id', ParseIntPipe) id: number,
     @UploadedFile() file: any, // Express.Multer.File
     @Body() body: UpdateBannerDto,
@@ -116,12 +130,14 @@ export class CmsController {
     if (file) {
       (body as any).imageUrl = `/uploads/${file.filename}`;
     }
+    await assertBannerWrite(this.prisma, user, { bannerId: id, targets: (body as any).target_store_ids });
     return this.cmsService.updateBanner(id, body);
   }
 
   @RequirePermissions('system.delete')
   @Delete('banners/:id')
-  deleteBanner(@Param('id', ParseIntPipe) id: number) {
+  async deleteBanner(@CurrentUser() user: any, @Param('id', ParseIntPipe) id: number) {
+    await assertBannerWrite(this.prisma, user, { bannerId: id });
     return this.cmsService.deleteBanner(id);
   }
 
@@ -143,10 +159,12 @@ export class CmsController {
 
   @RequirePermissions('system.update')
   @Patch('settings/:storeId')
-  updateSettings(
+  async updateSettings(
+    @CurrentUser() user: any,
     @Param('storeId', ParseIntPipe) storeId: number,
     @Body() body: UpdateSettingsDto,
   ) {
+    await assertStoreInScope(this.prisma, user, storeId);
     return this.cmsService.updateSettings(storeId, body);
   }
 
@@ -164,9 +182,11 @@ export class CmsController {
   @RequireModule('KDS')
   @Post('settings/:storeId/verify-inventory-pin')
   async verifyInventoryPin(
+    @CurrentUser() user: any,
     @Param('storeId', ParseIntPipe) storeId: number,
     @Body() body: VerifyInventoryPinDto,
   ) {
+    await assertStoreInScope(this.prisma, user, storeId);
     const valid = await this.cmsService.verifyInventoryPin(storeId, body.pin);
     return { valid };
   }

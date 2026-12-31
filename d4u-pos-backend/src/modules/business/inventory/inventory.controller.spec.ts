@@ -49,9 +49,9 @@ describe('InventoryController', () => {
   // posPermissions compatibility bridge, so nobody had access via any path
   // except Super Admin before this change; it is a pure widening.
   describe('@RequirePermissions metadata (Task #2R-B1)', () => {
-    it('GET /inventory/items/:store_id requires inventory.products.read', () => {
+    it('GET /inventory/items/:store_id is readable by inventory staff and by the KDS chef', () => {
       const metadata = Reflect.getMetadata(PERMISSIONS_KEY, controller.getInventoryItems);
-      expect(metadata).toEqual(['inventory.products.read']);
+      expect(metadata).toEqual(['inventory.products.read', 'kitchen.inventory_locks.read']);
     });
 
     it('GET /inventory/item/:id requires inventory.products.read', () => {

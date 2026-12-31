@@ -1,3 +1,4 @@
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CatalogController } from './catalog.controller';
 import { CatalogService } from './catalog.service';
@@ -17,7 +18,7 @@ describe('CatalogController', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CatalogController],
-      providers: [{ provide: CatalogService, useValue: service }],
+      providers: [{ provide: CatalogService, useValue: service }, { provide: PrismaService, useValue: {} }],
     }).compile();
 
     controller = module.get<CatalogController>(CatalogController);

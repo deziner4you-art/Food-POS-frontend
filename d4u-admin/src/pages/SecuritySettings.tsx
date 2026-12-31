@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import QRCode from 'qrcode';
-import { ShieldCheck, ShieldOff, Copy, Download, KeyRound } from 'lucide-react';
+import { ShieldCheck, ShieldOff, Copy, Download, KeyRound, Smartphone } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
 type Status = { enabled: boolean; enabled_at: string | null; recovery_codes_remaining: number };
@@ -44,7 +44,7 @@ export default function SecuritySettings() {
     setError(''); setBusy(true);
     try {
       const d = await call('/auth/2fa/setup');
-      const qr = await QRCode.toDataURL(d.otpauth_uri, { width: 240, margin: 1 });
+      const qr = await QRCode.toDataURL(d.otpauth_uri, { width: 640, margin: 2, errorCorrectionLevel: 'M' });
       setSetup({ secret: d.secret, uri: d.otpauth_uri, qr });
       setCode('');
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
@@ -148,23 +148,35 @@ export default function SecuritySettings() {
           </div>
 
           {setup && (
-            <form onSubmit={confirmEnable} className="mt-6 space-y-4">
-              <ol className="text-sm text-slate-300 list-decimal ml-5 space-y-1">
-                <li>Install <b>Google Authenticator</b> (or any TOTP app) on your phone.</li>
-                <li>Tap <b>+ → Scan a QR code</b> and scan this code.</li>
-                <li>Type the 6-digit code the app shows to finish.</li>
-              </ol>
-              <div className="flex flex-col items-center gap-2">
-                <img src={setup.qr} alt="Authenticator QR code" className="rounded-xl bg-white p-2" width={240} height={240} />
-                <p className="text-xs text-slate-400">Can’t scan? Enter this key manually:</p>
-                <code className="text-sm bg-slate-900 px-3 py-1 rounded-lg select-all break-all text-center">{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code>
+            <form onSubmit={confirmEnable} className="mt-6 pt-6 border-t border-slate-700 max-w-sm mx-auto space-y-5">
+              <p className="text-center font-bold">
+                Scan with Google Authenticator
+                <span className="block text-sm font-normal text-slate-400">(+ &gt; Scan a QR code)</span>
+              </p>
+              {/* White quiet zone around the code keeps it scannable on the dark theme. */}
+              <div className="bg-white rounded-2xl p-4 w-72 max-w-full mx-auto">
+                <img src={setup.qr} alt="Authenticator QR code" className="w-full h-auto" />
               </div>
-              <input className={input} inputMode="numeric" autoComplete="one-time-code" placeholder="123456" value={code}
-                onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required autoFocus />
-              <div className="flex gap-2">
-                <button type="submit" disabled={busy || code.length !== 6} className="flex-1 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-40 py-3 rounded-xl font-bold">Verify & turn on</button>
-                <button type="button" onClick={() => { setSetup(null); setError(''); }} className="px-5 bg-slate-700 hover:bg-slate-600 rounded-xl font-bold">Cancel</button>
+              <div className="text-center">
+                <p className="text-xs text-slate-400 mb-2">Can’t scan? Enter this key manually:</p>
+                <div className="grid grid-cols-4 gap-2 font-mono text-base select-all">
+                  {(setup.secret.match(/.{1,4}/g) || []).map((block, i) => (
+                    <span key={i} className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 tracking-widest">{block}</span>
+                  ))}
+                </div>
+                <a href={setup.uri} className="inline-flex items-center gap-2 mt-3 text-sm font-bold text-emerald-400 hover:text-emerald-300 underline">
+                  <Smartphone size={16} /> Open in authenticator app
+                </a>
               </div>
+              <label className="block">
+                <span className="block text-xs font-bold text-slate-400 mb-1 text-center">Enter the 6-digit code from the app</span>
+                <input className={input} inputMode="numeric" autoComplete="one-time-code" placeholder="123456" value={code}
+                  onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required autoFocus />
+              </label>
+              <button type="submit" disabled={busy || code.length !== 6} className="w-full bg-emerald-500 hover:bg-emerald-600 disabled:opacity-40 py-3 rounded-xl font-bold">
+                {busy ? 'Checking…' : 'Turn on'}
+              </button>
+              <button type="button" onClick={() => { setSetup(null); setError(''); }} className="block mx-auto text-sm text-slate-400 hover:text-white">Cancel</button>
             </form>
           )}
 

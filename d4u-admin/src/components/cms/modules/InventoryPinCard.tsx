@@ -48,7 +48,7 @@ export default function InventoryPinCard({ hasPin, onSave }: InventoryPinCardPro
 
       <div className="flex gap-3 max-w-md">
         <input
-          type="password"
+          type="password" autoComplete="new-password"
           inputMode="numeric"
           value={pin}
           onChange={(e) => setPin(e.target.value)}

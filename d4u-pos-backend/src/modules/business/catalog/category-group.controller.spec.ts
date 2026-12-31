@@ -1,3 +1,4 @@
+import { PrismaService } from '../../../database/prisma/prisma.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CategoryGroupController } from './category-group.controller';
 import { CategoryGroupService } from './category-group.service';
@@ -10,7 +11,7 @@ describe('CategoryGroupController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CategoryGroupController],
-      providers: [{ provide: CategoryGroupService, useValue: {} }],
+      providers: [{ provide: CategoryGroupService, useValue: {} }, { provide: PrismaService, useValue: {} }],
     }).compile();
 
     controller = module.get<CategoryGroupController>(CategoryGroupController);

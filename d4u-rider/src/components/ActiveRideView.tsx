@@ -327,13 +327,13 @@ export default function ActiveRideView({
             )}
             
             {status === 'ACCEPTED' && (
-              <button onClick={onArriveRest} className="w-full bg-slate-200 text-slate-700 font-bold py-4 rounded-xl opacity-50 text-sm">
-                (Simulate Arrive Pickup)
+              <button onClick={onArriveRest} className="w-full bg-primary text-slate-900 font-bold py-4 rounded-xl shadow-lg active:scale-[0.98] transition-all">
+                Arrived at Restaurant
               </button>
             )}
             {status === 'PICKED_UP' && (
-              <button onClick={onDelivered} className="w-full bg-slate-200 text-slate-700 font-bold py-4 rounded-xl opacity-50 text-sm">
-                (Simulate Arrive Dropoff)
+              <button onClick={onDelivered} className="w-full bg-primary text-slate-900 font-bold py-4 rounded-xl shadow-lg active:scale-[0.98] transition-all">
+                Arrived at Customer
               </button>
             )}
 

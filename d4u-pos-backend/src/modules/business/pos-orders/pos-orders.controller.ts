@@ -79,11 +79,26 @@ export class PosOrdersController {
     assertOwnStore(user, body.store_id);
     // The order's author is always the authenticated user, never a
     // client-supplied id (audit trail / cashier reports can't be spoofed).
-    if (user?.sub) body.created_by = Number(user.sub);
+    if (Number(user?.sub) > 0) body.created_by = Number(user.sub);
+    else if (user?.terminal_session_id) {
+      // Waiter tablet: the session comes from its token, never from the body,
+      // and the service books the order under the cashier who opened the day.
+      body.terminal_session_id = Number(user.terminal_session_id);
+      body.created_by = 0;
+    }
     console.log(
       `[POST] New POS Order ΓÇö Store: ${body.store_id} | Items: ${body.items?.length}`,
     );
     return this.service.createOrder(body);
+  }
+
+  // POST /pos-orders/quote -- server price of the current cart (writes nothing).
+  @RequirePermissions('pos.orders.create')
+  @Post('quote')
+  quote(@CurrentUser() user: any, @Body() body: CreatePosOrderDto) {
+    assertOwnStore(user, body.store_id);
+    body.created_by = Number(user?.sub) || 0;
+    return this.service.quoteOrder(body);
   }
 
   // PATCH /pos-orders/:id/void ΓÇö ╪ó╪▒┌ê╪▒ ┌⌐█î┘å╪│┘ä (┘à█î┘å█î╪¼╪▒ PIN ╪»╪▒┌⌐╪º╪▒)

@@ -10,7 +10,10 @@ import {
   UseInterceptors,
   UploadedFile,
   BadRequestException,
+  ForbiddenException,
+  UseGuards,
 } from '@nestjs/common';
+import { CatalogBrandGuard } from '../catalog/catalog-brand.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname, join } from 'path';
@@ -34,6 +37,7 @@ const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2MB
 
 @Controller('product-requests')
+@UseGuards(CatalogBrandGuard)
 export class ProductRequestsController {
   constructor(
     private readonly service: ProductRequestsService,
@@ -44,6 +48,15 @@ export class ProductRequestsController {
     const request = await this.service.getById(id);
     await assertTenantStoreAccess(this.prisma, user, request.store_id);
     return request;
+  }
+
+  /** Approve / publish may only reach branches of the requesting branch's brand. */
+  private async assertTargetsInBrand(storeId: number, targets: number[]) {
+    const ids = [...new Set((targets ?? []).map(Number))];
+    if (!ids.length) return;
+    const own = await this.prisma.store.findUnique({ where: { id: storeId }, select: { brand_id: true } });
+    const count = await this.prisma.store.count({ where: { id: { in: ids }, brand_id: own?.brand_id ?? -1 } });
+    if (count !== ids.length) throw new ForbiddenException('A selected branch does not belong to this brand.');
   }
 
   // GET /product-requests?store_id=&status=&search=
@@ -105,7 +118,8 @@ export class ProductRequestsController {
   @RequirePermissions('catalog.product_requests.approve')
   @Post(':id/approve')
   async approve(@CurrentUser() user: any, @Param('id') id: string, @Body() body: ApproveProductRequestDto) {
-    await this.authorizeRequest(user, Number(id));
+    const request = await this.authorizeRequest(user, Number(id));
+    await this.assertTargetsInBrand(request.store_id, body.target_store_ids);
     console.log(`[PRODUCT REQUEST] Approve #${id}`);
     return this.service.approve(Number(id), body);
   }
@@ -129,7 +143,8 @@ export class ProductRequestsController {
   @RequirePermissions('catalog.product_requests.publish')
   @Post(':id/publish')
   async publish(@CurrentUser() user: any, @Param('id') id: string, @Body() body: PublishProductRequestDto) {
-    await this.authorizeRequest(user, Number(id));
+    const request = await this.authorizeRequest(user, Number(id));
+    await this.assertTargetsInBrand(request.store_id, body.target_store_ids);
     console.log(`[PRODUCT REQUEST] Publish #${id}`);
     return this.service.publish(Number(id), body);
   }

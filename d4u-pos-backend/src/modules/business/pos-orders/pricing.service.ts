@@ -28,8 +28,15 @@ export class PricingService {
    * pass-through method (rather than inlining the call at every site below)
    * so existing call sites in this file don't need to change.
    */
-  async getActiveCampaignsForStore(store_id: number) {
-    return this.campaignResolver.getCoreActiveCampaigns(store_id);
+  async getActiveCampaignsForStore(store_id: number, channel?: 'pos' | 'web', at?: Date) {
+    const campaigns = await (at
+      ? this.campaignResolver.getCoreActiveCampaigns(store_id, at)
+      : this.campaignResolver.getCoreActiveCampaigns(store_id));
+    // Money follows what the channel shows: a website-only campaign must not
+    // change a till total the cashier never saw, and vice versa.
+    if (!channel) return campaigns;
+    const flag = channel === 'pos' ? 'published_pos' : 'published_web';
+    return campaigns.filter((c: any) => c[flag] === true);
   }
 
   private campaignMatchesItem(campaign: any, item: CartLikeItem): boolean {
@@ -92,8 +99,13 @@ export class PricingService {
     // eligible (non-campaign-discounted) subtotal + delivery fee.
     customer_id?: number;
     pointsToRedeem?: number;
+    channel?: 'pos' | 'web';
+    // Only ever set from a server-side DiscountApproval, never from the client.
+    manualDiscountPercent?: number;
+    // When an offline-queued sale actually happened.
+    at?: Date;
   }) {
-    const { store_id, items, couponCode, orderType, customer_id, pointsToRedeem } = params;
+    const { store_id, items, couponCode, orderType, customer_id, pointsToRedeem, channel, at } = params;
 
     let subtotal = 0;
     for (const item of items) {
@@ -117,7 +129,7 @@ export class PricingService {
     const bogoItems: { product_id: number; name: string; qty: number; rewardUnits: number }[] = [];
     const giftItems: { product_id: number; name: string; qty: number }[] = [];
 
-    const activeCampaigns = await this.getActiveCampaignsForStore(store_id);
+    const activeCampaigns = await this.getActiveCampaignsForStore(store_id, channel, at);
     const attribute = (campaign: any, discount: number) => {
       if (!promotionId && discount > 0) {
         promotionId = campaign.id;
@@ -231,6 +243,22 @@ export class PricingService {
       }
     }
 
+    // Manual discount (manager + owner key). Applies only to lines that carry no
+    // company promotion, so it never stacks on one.
+    const promotedIds = new Set<number>(discountedProductIds);
+    for (const c of bogoCampaigns) {
+      if (c.buy_product_id) promotedIds.add(c.buy_product_id);
+      if (c.get_product_id) promotedIds.add(c.get_product_id);
+    }
+    const manualPct = Math.min(100, Math.max(0, params.manualDiscountPercent ?? 0));
+    const manualBase = items
+      .filter((item) => {
+        const itemId = item.product_id ?? item.id;
+        return itemId == null || !promotedIds.has(itemId);
+      })
+      .reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const manualDiscount = Math.round(manualBase * manualPct) / 100;
+
     // 5b. Redeemable coupons (QR scan / typed code). Applies only to lines that
     // carry no campaign discount (same eligibility rule as loyalty points), so
     // a coupon can never stack on top of a company promotion.
@@ -250,7 +278,7 @@ export class PricingService {
         ? await this.prisma.coupon.findUnique({ where: { brand_id_code: { brand_id: store.brand_id, code } } })
         : null;
       if (!coupon) throw new BadRequestException('Invalid coupon code.');
-      couponDiscount = evaluateCoupon(coupon, eligibleForCoupon);
+      couponDiscount = evaluateCoupon(coupon, Math.max(0, eligibleForCoupon - manualDiscount));
       couponId = coupon.id;
       appliedCouponCode = coupon.code;
       appliedRules.push(`Coupon: ${coupon.code} (-Rs.${couponDiscount})`);
@@ -291,7 +319,7 @@ export class PricingService {
     // reached on its own merits.
     let baseDeliveryFee = 0;
     if (orderType === 'DELIVERY') {
-      const preLoyaltyAfterDiscount = subtotal - totalDiscount - couponDiscount;
+      const preLoyaltyAfterDiscount = subtotal - totalDiscount - manualDiscount - couponDiscount;
       const freeThreshold = cmsSettings?.min_order_free_delivery ?? 0;
       const qualifiesForFreeDelivery = freeThreshold > 0 && preLoyaltyAfterDiscount >= freeThreshold;
       baseDeliveryFee = qualifiesForFreeDelivery ? 0 : cmsSettings?.delivery_fee ?? 0;
@@ -305,7 +333,7 @@ export class PricingService {
     if (loyaltyModuleEnabled && requestedPoints > 0 && customer_id) {
       const customer = await this.prisma.customer.findUnique({ where: { id: customer_id }, select: { loyalty_points: true } });
       const availablePoints = Math.min(requestedPoints, customer?.loyalty_points ?? 0);
-      const totalEligible = Math.max(0, eligibleForLoyaltySubtotal - couponDiscount) + baseDeliveryFee;
+      const totalEligible = Math.max(0, eligibleForLoyaltySubtotal - manualDiscount - couponDiscount) + baseDeliveryFee;
       const rawLoyaltyValue = Math.min(availablePoints * pointValue, totalEligible);
       // Round down to a whole-point amount -- what we charge must never
       // exceed what we later deduct from the ledger.
@@ -313,14 +341,14 @@ export class PricingService {
       loyaltyDiscount = Math.round(pointsRedeemed * pointValue * 100) / 100;
       // Split deterministically: items first, delivery fee absorbs whatever
       // is left over (capped by baseDeliveryFee via totalEligible above).
-      itemLoyaltyDiscount = Math.min(loyaltyDiscount, Math.max(0, eligibleForLoyaltySubtotal - couponDiscount));
+      itemLoyaltyDiscount = Math.min(loyaltyDiscount, Math.max(0, eligibleForLoyaltySubtotal - manualDiscount - couponDiscount));
       deliveryLoyaltyDiscount = Math.round((loyaltyDiscount - itemLoyaltyDiscount) * 100) / 100;
     }
 
     // Loyalty discount reduces the taxable base exactly like a campaign
     // discount does -- one consistent formula for every discount type, not
     // a post-tax payment credit.
-    const afterDiscount = subtotal - totalDiscount - couponDiscount - itemLoyaltyDiscount;
+    const afterDiscount = Math.max(0, subtotal - totalDiscount - manualDiscount - couponDiscount - itemLoyaltyDiscount);
     const tax = Math.round(afterDiscount * (taxPercent / 100) * 100) / 100;
 
     const deliveryFee = Math.max(0, Math.round((baseDeliveryFee - deliveryLoyaltyDiscount) * 100) / 100);
@@ -330,7 +358,9 @@ export class PricingService {
 
     return {
       subtotal,
-      discount: totalDiscount + couponDiscount,
+      discount: totalDiscount + manualDiscount + couponDiscount,
+      manualDiscount,
+      manualDiscountPercent: manualPct,
       couponId,
       couponCode: appliedCouponCode,
       couponDiscount,

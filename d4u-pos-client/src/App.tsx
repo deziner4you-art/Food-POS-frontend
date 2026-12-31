@@ -9,12 +9,13 @@ import { generateHeldOrderId } from './cart/heldOrderId';
 import { customConfirm } from './utils/alerts';
 import { validateDeliveryCustomerInfo, resolveCustomerMode } from './customer/customerEngine';
 import { lookupCustomerByPhone, createCustomer, fetchCustomers } from './pos/api';
-import { getDeviceId, storeTokens, refreshAccessToken } from './pos/session';
+import { getDeviceId, storeTokens, refreshAccessToken, clearTokens, getAccessToken, storeKdsSession, IS_KDS, IS_WAITER } from './pos/session';
 import { formatCurrency } from './utils/currency';
 const socket = io(BACKEND_URL);
 import { Home, Search, Printer, Trash2, Plus, Minus, Store, Clock, X, Settings, Moon, Banknote, PauseCircle, Globe, Truck, Users, MapPin, Phone, CheckCircle, Navigation, MessageCircle, ChefHat, Lock, Check, CreditCard, Landmark, User, Maximize, Receipt, LogOut, UtensilsCrossed, AlertTriangle } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, createOfflineKot, validateOfflineKotIdentity, isValidPosIntegerId, syncAndReconcileBackendKots, acquireSyncSequence } from './db';
+import type { OfflineKOT } from './db';
 import { isKotEligible } from './utils/kotEligibility';
 import { isDeliveryEligible, isDeliveryActiveStatus, filterEligibleDeliveries, applyKdsDeliveryUpdate } from './utils/deliveryEligibility';
 import { verifyAuthoritativeBusinessDay } from './utils/businessDayVerification';
@@ -27,10 +28,16 @@ import AdminDashboard from './AdminDashboard'
 import StaffManagement from './StaffManagement'
 import TvBoard from './pages/TvBoard'
 import { PrintBill, PrintKOT, PrintShiftCloseReceipt } from './PrintTemplates'
+import { useStoreInfo } from './pos/storeInfo'
+import { useServerQuote, fetchQuote } from './pos/serverQuote'
+import { billReceipt, kotReceipt, shiftCloseReceipt } from './printing/receipt'
+import { encodeEscPos } from './printing/escpos'
+import { connectPrinter, sendToPrinter } from './printing/printer'
 import KitchenView from './kds/components/KitchenView'
 import type { Order, OrderStatus } from './kds/types'
 import { AlertCircle } from 'lucide-react'
 import { DeliveryGoogleMap } from './pos/DeliveryGoogleMap'
+import { WebPinButton } from './pos/WebPinButton'
 import ForgotPasswordModal from './pages/ForgotPasswordModal'
 import QrScanner from './components/QrScanner'
 
@@ -81,9 +88,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
   const [needTotp, setNeedTotp] = useState(false);
   const [errors, setErrors]     = useState({ phone: false, password: false, invalid: false, msg: '' });
   const [loading, setLoading]   = useState(false);
-  const [showTerminalLogin, setShowTerminalLogin] = useState(false);
   const [showForgot, setShowForgot] = useState(false);
-  const [terminalPinInput, setTerminalPinInput] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,20 +116,26 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
       }
 
       if (res.ok && data.user) {
-        if (data.access_token) {
-          // Stores refresh_token too — see pos/session.ts's proactive silent
-          // refresh, which keeps this session alive for a full shift instead
-          // of silently expiring 1 hour after login.
-          storeTokens(data.access_token, data.refresh_token);
-        }
-        onLogin({
+        const user = {
           email: data.user.phone,
           password: password,
           name: data.user.name,
           role: data.user.role || 'Cashier',
           id: data.user.id,
           store_id: data.user.store_id
-        });
+        };
+        if (!IS_KDS && user.role === 'Chef' && data.access_token) {
+          storeKdsSession(user, data.access_token, data.refresh_token);
+          window.location.assign('/kitchen');
+          return;
+        }
+        if (data.access_token) {
+          // Stores refresh_token too — see pos/session.ts's proactive silent
+          // refresh, which keeps this session alive for a full shift instead
+          // of silently expiring 1 hour after login.
+          storeTokens(data.access_token, data.refresh_token);
+        }
+        onLogin(user);
       } else {
         setErrors({ phone: false, password: false, invalid: true, msg: data.message || 'Invalid credentials' });
       }
@@ -153,7 +164,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
         </div>
 
         {/* Title */}
-        <p style={{ fontSize: '0.72rem', fontWeight: '800', letterSpacing: '3px', color: '#555', marginBottom: '22px', textTransform: 'uppercase' }}>SIGN IN</p>
+        <p style={{ fontSize: '0.72rem', fontWeight: '800', letterSpacing: '3px', color: '#555', marginBottom: '22px', textTransform: 'uppercase' }}>{IS_KDS ? 'KITCHEN SIGN IN' : 'SIGN IN'}</p>
 
         {/* Invalid error */}
         {errors.invalid && (
@@ -180,7 +191,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
           {/* Password (PIN) */}
           <div style={{ position: 'relative' }}>
             <input
-              type="password"
+              type="password" autoComplete="new-password"
               placeholder="PIN"
               value={password}
               onChange={e => { setPassword(e.target.value); setErrors(p => ({ ...p, password: false, invalid: false })); }}
@@ -227,67 +238,17 @@ function LoginScreen({ onLogin }: { onLogin: (user: any) => void }) {
             )}
           </button>
 
-          <button
+          {!IS_KDS && <button
             type="button"
-            onClick={() => setShowTerminalLogin(true)}
+            onClick={() => window.location.assign('/waiter')}
             style={{ width: '100%', padding: '12px', background: 'transparent', border: '1.5px solid #f5a623', borderRadius: '8px', color: '#f5a623', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyItems: 'center', justifyContent: 'center', marginTop: '4px' }}
           >
             Waiter Terminal Login
-          </button>
+          </button>}
         </form>
 
         {showForgot && <ForgotPasswordModal backendUrl={BACKEND_URL} onClose={() => setShowForgot(false)} />}
 
-        {/* Terminal Login Modal */}
-        {showTerminalLogin && (
-          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
-            <div style={{ background: 'white', padding: '30px', borderRadius: '16px', width: '300px', display: 'flex', flexDirection: 'column', gap: '15px', boxShadow: '0 10px 30px rgba(0,0,0,0.5)' }}>
-              <h3 style={{ margin: 0, color: '#333', fontSize: '1.2rem', textAlign: 'center' }}>Enter Terminal PIN</h3>
-              <p style={{ margin: 0, color: '#666', fontSize: '0.8rem', textAlign: 'center' }}>Issued by Cashier from Garage settings</p>
-              <input 
-                type="text" 
-                autoFocus
-                placeholder="PIN" 
-                value={terminalPinInput} 
-                onChange={e => setTerminalPinInput(e.target.value)} 
-                style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '1.2rem', textAlign: 'center', letterSpacing: '4px', outline: 'none' }} 
-              />
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <button onClick={() => { setShowTerminalLogin(false); setTerminalPinInput(''); }} style={{ flex: 1, padding: '10px', background: '#f1f5f9', border: 'none', borderRadius: '8px', color: '#64748b', fontWeight: 'bold', cursor: 'pointer' }}>Cancel</button>
-                <button 
-                  onClick={() => {
-                    if (!terminalPinInput.trim()) return;
-                    fetch(BACKEND_URL + '/terminal/login', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ pin: terminalPinInput.trim() })
-                    }).then(res => res.json()).then(data => {
-                      if (data.success) {
-                        if (data.access_token) localStorage.setItem('d4u_pos_token', data.access_token);
-                        onLogin({
-                          email: terminalPinInput,
-                          password: terminalPinInput,
-                          name: data.waiter_name,
-                          role: 'Waiter',
-                          id: 0,
-                          store_id: data.store_id
-                        });
-                      } else {
-                        setErrors(p => ({ ...p, invalid: true, msg: 'Invalid Terminal PIN' }));
-                        setShowTerminalLogin(false);
-                      }
-                    }).catch(() => {
-                      setErrors(p => ({ ...p, invalid: true, msg: 'Connection failed' }));
-                      setShowTerminalLogin(false);
-                    });
-                  }}
-                  style={{ flex: 1, padding: '10px', background: '#f5a623', border: 'none', borderRadius: '8px', color: 'white', fontWeight: 'bold', cursor: 'pointer' }}>
-                  Login
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       </div>
 
@@ -381,7 +342,11 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const [activeCategoryId, setActiveCategoryId] = useState<number | string | null>('ALL')
   const [categoryInitialized, setCategoryInitialized] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [activeCampaigns, setActiveCampaigns] = useState<any[]>([])
+  const [activeCampaigns, setActiveCampaigns] = useState<any[]>(() => {
+    // Last known promotions, so a till reloaded while offline still applies them.
+    try { return JSON.parse(localStorage.getItem('d4u_pos_campaigns') || '[]'); } catch { return []; }
+  })
+  useEffect(() => { localStorage.setItem('d4u_pos_campaigns', JSON.stringify(activeCampaigns)); }, [activeCampaigns])
   
   // WhatsApp Simulation State (for future real WhatsApp API integration)
   const [showWhatsAppPopup, setShowWhatsAppPopup] = useState(false);
@@ -439,15 +404,18 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const [posSettings, setPosSettings] = useState(() => {
     const saved = localStorage.getItem('d4u_pos_settings');
     const parsed = saved ? JSON.parse(saved) : {
-      printerName: 'Default Printer',
+      printerMode: 'browser',
+      paperWidth: 80,
+      openDrawer: false,
       billPrintQty: 1,
       kotPrintQty: 1,
       kotMode: hasKdsPackage ? 'SCREEN' : 'PRINT',
       tillLockEnabled: false,
       duplicateKOTEnabled: true,
       allowCustomItems: false,
-      discountPassword: ''
     };
+    // The old till-only discount password is gone: discounts are approved by the server.
+    delete parsed.discountPassword;
     return { ...parsed, kotMode: normalizePosKotMode(parsed.kotMode, hasKdsPackage) };
   });
 
@@ -837,9 +805,13 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
         setPrintData({
           type: 'BILL',
           data: {
-            orderType: `Dine In (${order.table_no})`,
+            orderType: order.table_no ? `Dine In (${order.table_no})` : 'Dine In',
             cart: (order.items || []).map((i: any) => ({ name: i.product?.name || `Item #${i.product_id}`, qty: i.quantity, price: i.price })),
-            subTotal: order.total_amount - (order.tax_amount || 0),
+            orderId: order.id,
+            subTotal: (order.items || []).reduce((sum: number, i: any) => sum + i.price * i.quantity, 0),
+            promoDiscount: order.promotion_discount || 0,
+            manualDiscount: order.manual_discount || 0,
+            couponDiscount: Math.max(0, (order.discount || 0) - (order.promotion_discount || 0) - (order.manual_discount || 0)),
             tax: order.tax_amount || 0,
             taxPercent: branchSettings?.tax_percentage ?? 0,
             grandTotal: order.total_amount,
@@ -877,9 +849,11 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
         scheduleNext();
         return;
       }
+      // Declared outside the try: the catch block marks these same records as failed.
+      let unsyncedReal: OfflineKOT[] = [];
       try {
         const unsynced = await db.kots.where('synced').equals('false').toArray();
-        const unsyncedReal = unsynced.length === 0 ? await db.kots.filter(k => k.synced === false).toArray() : unsynced; // Dexie query fallback
+        unsyncedReal = unsynced.length === 0 ? await db.kots.filter(k => k.synced === false).toArray() : unsynced; // Dexie query fallback
         setPendingSyncCount(unsyncedReal.length);
 
         if (unsyncedReal.length === 0) {
@@ -1186,7 +1160,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
 
       const joinStore = () => {
         const storeId = currentUser?.store_id;
-        const token = localStorage.getItem('d4u_pos_token');
+        const token = getAccessToken();
         socket.emit('join_store', { store_id: storeId });
         if (storeId && token) {
           // KOT lifecycle events are no longer sent through the general store
@@ -1220,16 +1194,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       });
       socket.on('marketing_update', () => {
         if (currentUser?.store_id) {
-          // MARKETING-003 §1/§2: routed through the shared CampaignResolverService (channel=pos).
-          // GET /marketing/campaign?channel= requires crm.view (staff-only,
-          // unlike the public /marketing/campaign/visible the website uses)
-          // -- this was a bare unauthenticated fetch(), which always 401'd.
-          // With no `res.ok` guard here, setActiveCampaigns got called with
-          // the 401 error body itself (an object, not an array), silently
-          // corrupting activeCampaigns for every consumer (discount badges,
-          // BOGO cards, the Discounted filter, the stacking-block check)
-          // the instant any campaign changed anywhere in the system.
-          apiFetch(`/marketing/campaign?store_id=${currentUser.store_id}&channel=pos`, { auth: true })
+          // The public display list: cashiers have no crm.view, and offline pricing needs it.
+          apiFetch(`/marketing/campaign/visible?store_id=${currentUser.store_id}&channel=pos`)
             .then(res => res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`)))
             .then(setActiveCampaigns)
             .catch(console.error);
@@ -1257,6 +1223,10 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const [waiterTab, setWaiterTab] = useState<'MENU' | 'ORDERS'>('MENU');
   const [waiterOrders, setWaiterOrders] = useState<any[]>([]);
   const knownWaiterOrderIds = useRef<Set<number>>(new Set());
+  // Badge counts orders still open, not ones already paid or voided.
+  const openWaiterOrderCount = waiterOrders.filter(
+    (o) => !['SETTLED', 'VOIDED', 'CANCELLED', 'COMPLETED'].includes(o.status) && o.payment_status !== 'PAID',
+  ).length;
 
   // The "My Orders" overlay must cover only the content area below the
   // header, not the header itself — measured dynamically (rather than
@@ -1300,6 +1270,28 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       setWaiterOrders(orders);
     } catch (e) { /* offline — keep showing last known list */ }
   };
+
+  // Ties this tab's socket to the terminal session on load and after every
+  // reconnect. The login screen is skipped after a page refresh, so without
+  // this the cashier sees the tablet as OFFLINE from then on.
+  useEffect(() => {
+    if (!isWaiterMode || !currentUser?.sessionId) return;
+    const resume = () => {
+      const deviceId = currentUser.deviceId || localStorage.getItem('d4u_waiter_device_id');
+      socket.emitWithAck('resume_waiter_session', { session_id: currentUser.sessionId, device_id: deviceId })
+        .then((response: any) => {
+          if (response?.success) {
+            if (response.access_token) storeTokens(response.access_token);
+          } else if (response) {
+            window.dispatchEvent(new CustomEvent('auth_session_expired')); // cashier disconnected this tablet
+          }
+        })
+        .catch(() => {});
+    };
+    if (socket.connected) resume();
+    socket.on('connect', resume);
+    return () => { socket.off('connect', resume); };
+  }, [isWaiterMode, currentUser?.sessionId]);
 
   useEffect(() => {
     if (!isWaiterMode || !currentUser?.sessionId) return;
@@ -1751,14 +1743,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
           // succeed when an older server has not deployed this endpoint yet.
         }
 
-        // MARKETING-003 §1/§2: routed through the shared CampaignResolverService (channel=pos).
-        // Same missing-auth bug as the marketing_update socket handler above
-        // -- this endpoint requires crm.view, so the unauthenticated call
-        // always 401'd and `campRes.ok` was always false, meaning
-        // activeCampaigns silently stayed at its initial [] forever: no
-        // discount badge, no BOGO card, no Discounted-filter match, no
-        // stacking block, ever, on POS, from the very first load.
-        const campRes = await apiFetch(`/marketing/campaign?store_id=${storeId}&channel=pos`, { auth: true });
+        // The public display list: cashiers have no crm.view, and offline pricing needs it.
+        const campRes = await apiFetch(`/marketing/campaign/visible?store_id=${storeId}&channel=pos`);
         if (campRes.ok) setActiveCampaigns(await campRes.json());
 
       } catch (err) {
@@ -1786,10 +1772,40 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     return () => clearInterval(timer)
   }, [])
 
+  const storeInfo = useStoreInfo(currentUser?.store_id);
+
+  const testBill = () => ({
+    orderId: 'TEST', orderType: 'Test Print', time: new Date().toLocaleString(),
+    cart: [{ name: 'Test item', qty: 1, price: 100 }], subTotal: 100, tax: 0, taxPercent: 0,
+    grandTotal: 100, cashGiven: 100, returnAmount: 0, paymentMethod: 'Cash',
+  });
+
+  // Direct ESC/POS when configured; anything that fails falls back to the
+  // browser print dialog so a sale never goes without a receipt.
+  const runPrint = async (job: typeof printData) => {
+    const mode = posSettings.printerMode || 'browser';
+    if (mode !== 'browser') {
+      try {
+        const lines = job.type === 'BILL' ? billReceipt(job.data, storeInfo)
+          : job.type === 'KOT' ? kotReceipt(job.data, storeInfo)
+          : shiftCloseReceipt(job.data, storeInfo);
+        const bytes = encodeEscPos(lines, {
+          width: posSettings.paperWidth === 58 ? 58 : 80,
+          openDrawer: !!posSettings.openDrawer && job.type === 'BILL',
+        });
+        for (let i = 0; i < (job.printCount || 1); i++) await sendToPrinter(bytes, { mode });
+        return;
+      } catch (e: any) {
+        setToast({ message: `Printer: ${e?.message || 'could not print'} Opening the print dialog instead.`, type: 'error' });
+      }
+    }
+    window.print();
+  };
+
   useEffect(() => {
     if (printData.type !== 'NONE') {
       setTimeout(() => {
-        window.print();
+        void runPrint(printData);
         if (printData.type === 'BILL' && posSettings.tillLockEnabled) {
           setIsTillLocked(false);
           setToast({ message: 'Drawer Opened! Please Lock Till after transaction.', type: 'info' });
@@ -2022,6 +2038,13 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       } catch (e) { console.log('Error saving customer', e); }
     }
 
+    // A kitchen-only (non delivery) ticket is queued locally, which cannot
+    // redeem a coupon or points; those sales go through Pay.
+    if (orderType !== 'Delivery' && (appliedCoupon || pointsToRedeem > 0)) {
+      return setToast({ message: 'Coupon / points can only be used with Pay, not KOT.', type: 'error' });
+    }
+    const kotTotal = (await ensureQuote())?.total ?? grandTotal;
+
     const itemsSummary = cart.map(item => `${item.qty}x ${item.name}`).join(', ');
 
     // Delivery orders must follow the SAME kitchen -> rider pipeline as
@@ -2052,9 +2075,13 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             client_request_id: getOrderRequestId(customerAddress || ''),
             delivery_address: customerAddress,
             notes: orderNotes,
+            discount_approval_id: discount?.approvalId,
+            couponCode: appliedCoupon?.code,
+            redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
             items: cart.map((i: any) => ({
               product_id: i.id || 1,
               variant_id: i.variant_id,
+              ...cartEngine.lineExtraIds(i),
               quantity: i.qty,
               price: i.price,
               special_inst: i.modifiers?.length > 0 ? i.modifiers.map((m: any) => `+ ${m.name}`).join(', ') : '',
@@ -2089,7 +2116,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
               items: itemsSummary,
               notes: orderNotes,
               timePlaced: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              totalAmount: grandTotal,
+              totalAmount: createdOrder?.total_amount ?? kotTotal,
               paymentMethod: paymentMethod === 'Split' ? `Split (Cash: ${splitCash}, Card: ${splitCard})` : paymentMethod,
               isDuplicate: false,
               time: new Date().toLocaleString(),
@@ -2101,6 +2128,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
         // DELIVERY GATE: Do not add pre-READY delivery order to activeDeliveries.
         // It will enter activeDeliveries when kitchen marks it READY.
         resetOrderRequestId();
+        setAppliedCoupon(null);
+        setPointsToRedeem(0);
         setCart([]);
         setOrderNotes('');
         setToast({ message: `Delivery Order #${realOrderId} sent to Kitchen!`, type: 'success' });
@@ -2162,7 +2191,9 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       prepTimeMinutes: 0,
       status: 'NEW' as const,
       startTime: '',
-      totalAmount: grandTotal,
+      totalAmount: kotTotal,
+      discount_approval_id: discount?.approvalId,
+      soldAt: new Date().toISOString(),
       paymentMethod: paymentMethod === 'Split' ? `Split (Cash: ${splitCash}, Card: ${splitCard})` : paymentMethod,
       printCount: posSettings.kotMode === 'PRINT' ? 1 : 0
     };
@@ -2300,6 +2331,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
           items: cart.map((i: any) => ({
             product_id: i.id || 1,
             variant_id: i.variant_id,
+            ...cartEngine.lineExtraIds(i),
             quantity: i.qty,
             price: i.price,
             special_inst: i.modifiers?.length > 0 ? i.modifiers.map((m: any) => `+ ${m.name}`).join(', ') : '',
@@ -2318,6 +2350,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       resetOrderRequestId();
       setCart([]);
       setTableNumber('');
+      void fetchWaiterOrders();
     } catch (e: any) {
       console.error('Send terminal order failed:', e);
       setAlertModalMessage(e?.message || 'Failed to send order — please retry.');
@@ -2352,27 +2385,56 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
 
   const cartHasCompanyPromotion = () => cart.some(item => cartEngine.hasActiveCompanyPromotion(item, activeCampaigns, currentUser?.store_id));
 
-  // MARKETING-002 promotion priority: Manual Override (manager PIN) sits above
-  // Company Promotion — a manager can explicitly authorize bypassing the
-  // block for this one transaction; it resets once the sale completes/cart clears.
-  const [promotionOverrideActive, setPromotionOverrideActive] = useState(false);
-  const [pendingOverrideReason, setPendingOverrideReason] = useState<'discount' | 'promotion_block' | null>(null);
 
-  const handleDiscountChange = (val: string) => {
-    const newVal = Number(val);
-    // Per-item promotion priority (cartEngine.calculateOrderTotals): a
-    // discount% typed here is now automatically scoped to only the
-    // non-promotional cart lines, so it's no longer all-or-nothing — no
-    // block needed just because SOME item in the cart happens to carry a
-    // company promotion. The bill summary shows which items were excluded.
-    if (newVal > discountPercent && posSettings.discountPassword) {
-      setPendingDiscount(val);
-      setPendingOverrideReason('discount');
-      setModalType('DISCOUNT_AUTH');
-    } else {
-      setDiscountPercent(newVal);
+  // A manual discount only exists as a server approval (manager + owner key).
+  // The server applies it to the lines that have no company promotion.
+  const [discount, setDiscount] = useState<{ percent: number; approvalId: string; approvedBy: string } | null>(null);
+  const [discountDraft, setDiscountDraft] = useState('');
+  const [discountKeyInput, setDiscountKeyInput] = useState('');
+  const [managerPhoneInput, setManagerPhoneInput] = useState('');
+  const [managerPinInput, setManagerPinInput] = useState('');
+  const [discountBusy, setDiscountBusy] = useState(false);
+  const discountPercent = discount?.percent ?? 0;
+  const isManagerLogin = ['Manager', 'Branch Manager'].includes(currentUser?.role);
+
+  const clearDiscount = () => { setDiscount(null); setDiscountDraft(''); };
+  const closeDiscountModal = () => {
+    setModalType('NONE'); setDiscountKeyInput(''); setManagerPhoneInput(''); setManagerPinInput('');
+  };
+  const requestDiscount = () => {
+    const percent = Number(discountDraft);
+    if (cart.length === 0) return setToast({ message: 'Add items to the cart first.', type: 'error' });
+    if (!(percent > 0 && percent <= 100)) return setToast({ message: 'Enter a discount between 1 and 100%.', type: 'error' });
+    setModalType('DISCOUNT_AUTH');
+  };
+  const approveDiscount = async () => {
+    setDiscountBusy(true);
+    try {
+      const res = await apiFetch('/discounts/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        auth: true,
+        body: JSON.stringify({
+          store_id: currentUser.store_id,
+          percent: Number(discountDraft),
+          discount_key: discountKeyInput,
+          ...(isManagerLogin ? {} : { manager_phone: managerPhoneInput, manager_pin: managerPinInput }),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // 403 also means a wrong key here, so keep the server's own words.
+        throw new Error(Array.isArray(data?.message) ? data.message.join(', ') : data?.message || 'Discount was not approved.');
+      }
+      setDiscount({ percent: data.percent, approvalId: data.approval_id, approvedBy: data.approved_by_name });
+      closeDiscountModal();
+      setToast({ message: `Discount ${data.percent}% approved by ${data.approved_by_name}`, type: 'success' });
+    } catch (e: any) {
+      setToast({ message: e?.message || 'Discounts need a connection to the server.', type: 'error' });
+    } finally {
+      setDiscountBusy(false);
     }
-  }
+  };
 
   const [checkoutDiscount, setCheckoutDiscount] = useState<number>(0);
 
@@ -2419,9 +2481,6 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       setToast({ message: 'Failed to load order history', type: 'error' });
     }
   };
-  const [discountPercent, setDiscountPercent] = useState<number>(0);
-  const [discountPasswordInput, setDiscountPasswordInput] = useState('');
-  const [pendingDiscount, setPendingDiscount] = useState('');
   const [pendingDeliveryAction, setPendingDeliveryAction] = useState<'KOT' | 'PAY' | null>(null);
   const [tableNumber, setTableNumber] = useState<string>(isWaiterMode ? '' : 'T1');
   // Cashier-chosen amount of the attached customer's points to redeem on
@@ -2445,7 +2504,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     return orderRequestRef.current.id;
   };
   const resetOrderRequestId = () => { orderRequestRef.current = null; };
-  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number; total: number } | null>(null);
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string } | null>(null);
   const [couponInput, setCouponInput] = useState('');
   const [couponError, setCouponError] = useState('');
   const [couponBusy, setCouponBusy] = useState(false);
@@ -2470,11 +2529,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveCustomer?.id]);
 
-  const {
-    subTotal, promoDiscountAmount, bogoDiscountAmount, bundleDiscountAmount, giftDiscountAmount, afterPromo, discountAmount,
-    loyaltyDiscount, itemLoyaltyDiscount, deliveryLoyaltyDiscount, pointsRedeemed,
-    totalDiscountAmount, afterDiscount, tax, deliveryFee, grandTotal: grandTotalBeforeCoupon, giftApplications
-  } = cartEngine.calculateOrderTotals(cart, activeCampaigns, currentUser?.store_id, discountPercent, taxRate, {
+  // Local estimate: shown only until (or unless) the server quote arrives.
+  const local = cartEngine.calculateOrderTotals(cart, activeCampaigns, currentUser?.store_id, discountPercent, taxRate, {
     isDelivery: orderType === 'Delivery',
     fee: branchSettings?.delivery_fee ?? 0,
     freeThreshold: branchSettings?.min_order_free_delivery ?? 0,
@@ -2484,8 +2540,48 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     availablePoints: liveCustomer?.loyalty_points ?? 0,
   });
 
-  // An applied coupon replaces the locally computed total with the server's.
-  const grandTotal = appliedCoupon ? appliedCoupon.total : grandTotalBeforeCoupon;
+  const orderLines = () => cart.map((i: any) => ({
+    product_id: i.id || 1,
+    variant_id: i.variant_id,
+    ...cartEngine.lineExtraIds(i),
+    quantity: i.qty,
+    price: i.price,
+  }));
+  const quoteBody = (couponCode?: string) => ({
+    store_id: currentUser?.store_id,
+    created_by: currentUser?.id || 0,
+    order_source: orderType,
+    customer_id: liveCustomer?.id || undefined,
+    redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
+    couponCode,
+    discount_approval_id: discount?.approvalId,
+    items: orderLines(),
+  });
+  const { quote, ensureQuote } = useServerQuote(
+    cart.length > 0 && currentUser?.store_id ? quoteBody(appliedCoupon?.code) : null,
+  );
+
+  const subTotal = quote?.subtotal ?? local.subTotal;
+  const promoDiscountAmount = quote ? quote.promotionDiscount : local.promoDiscountAmount;
+  const bogoDiscountAmount = quote ? 0 : local.bogoDiscountAmount;
+  const bundleDiscountAmount = quote ? 0 : local.bundleDiscountAmount;
+  const giftDiscountAmount = quote ? 0 : local.giftDiscountAmount;
+  const discountAmount = quote ? quote.manualDiscount : local.discountAmount;
+  const couponDiscount = quote?.couponDiscount ?? 0;
+  const loyaltyDiscount = quote?.loyaltyDiscount ?? local.loyaltyDiscount;
+  const deliveryLoyaltyDiscount = quote?.deliveryLoyaltyDiscount ?? local.deliveryLoyaltyDiscount;
+  const pointsRedeemed = quote?.pointsRedeemed ?? local.pointsRedeemed;
+  const tax = quote?.tax ?? local.tax;
+  const deliveryFee = quote?.deliveryFee ?? local.deliveryFee;
+  const grandTotal = quote?.total ?? local.grandTotal;
+  const giftApplications = local.giftApplications;
+  const totalDiscountAmount = promoDiscountAmount + bogoDiscountAmount + bundleDiscountAmount +
+    giftDiscountAmount + discountAmount + couponDiscount + loyaltyDiscount - deliveryLoyaltyDiscount;
+
+  // An approval belongs to one order: an emptied cart ends it.
+  useEffect(() => {
+    if (cart.length === 0) clearDiscount();
+  }, [cart.length]);
 
   // The coupon was priced against a specific cart / customer / points / order
   // type: if any of those change, it must be re-applied (re-validated).
@@ -2502,24 +2598,10 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
     if (!currentUser?.store_id) { setCouponError('No active branch for this session.'); return; }
     setCouponBusy(true); setCouponError('');
     try {
-      const res = await apiFetch('/coupons/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        auth: true,
-        body: JSON.stringify({
-          store_id: currentUser.store_id,
-          code,
-          order_source: orderType,
-          customer_id: liveCustomer?.id || undefined,
-          redeem_points: pointsToRedeem > 0 ? pointsToRedeem : undefined,
-          items: cart.map((i: any) => ({ product_id: i.id, quantity: i.qty, price: i.price })),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(Array.isArray(data?.message) ? data.message.join(', ') : data?.message || 'Could not apply this coupon.');
-      setAppliedCoupon({ code: data.code, discount: data.coupon_discount, total: data.total });
+      const data = await fetchQuote(quoteBody(code));
+      setAppliedCoupon({ code: data.couponCode || code });
       setCouponInput('');
-      setToast({ message: `Coupon ${data.code} applied: -Rs. ${Number(data.coupon_discount).toFixed(2)}`, type: 'success' });
+      setToast({ message: `Coupon ${data.couponCode || code} applied: -Rs. ${Number(data.couponDiscount).toFixed(2)}`, type: 'success' });
     } catch (e: any) {
       setAppliedCoupon(null);
       setCouponError(e?.message || 'Could not apply this coupon.');
@@ -2622,7 +2704,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
   const persistNewDeliveryAddress = async (): Promise<void> => {
     if (!liveCustomer?.id || !saveNewAddress || !customerAddress.trim() || !newAddressLabel.trim()) return;
     try {
-      const res = await fetch(`${BACKEND_URL}/online-orders/addresses`, {
+      const res = await apiFetch('/online-orders/addresses', {
+        auth: true,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2797,7 +2880,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div style={{ display: 'flex', background: 'var(--bg-base)', borderRadius: '8px', padding: '4px', gap: '4px' }}>
                 <button onClick={() => setWaiterTab('MENU')} style={{ background: waiterTab === 'MENU' ? 'var(--accent-yellow)' : 'transparent', color: waiterTab === 'MENU' ? 'black' : 'var(--text-muted)', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}>Menu</button>
-                <button onClick={() => setWaiterTab('ORDERS')} style={{ background: waiterTab === 'ORDERS' ? 'var(--accent-yellow)' : 'transparent', color: waiterTab === 'ORDERS' ? 'black' : 'var(--text-muted)', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}>Orders {waiterOrders.length > 0 ? `(${waiterOrders.length})` : ''}</button>
+                <button onClick={() => setWaiterTab('ORDERS')} style={{ background: waiterTab === 'ORDERS' ? 'var(--accent-yellow)' : 'transparent', color: waiterTab === 'ORDERS' ? 'black' : 'var(--text-muted)', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}>Orders {openWaiterOrderCount > 0 ? `(${openWaiterOrderCount})` : ''}</button>
               </div>
               <button onClick={onLogout} style={{ background: '#ef4444', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <LogOut size={18} /> Logout
@@ -2838,9 +2921,9 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             
             {/* Date Time Block */}
             {!isWaiterMode && activeMenu !== 'Dashboard' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '10px 16px', color: 'var(--text-muted)', fontWeight: 'bold', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
+              <div title={dayStartTime ? `Day started: ${dayStartTime.toLocaleString()}` : undefined} style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '10px 16px', color: 'var(--text-muted)', fontWeight: 'bold', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
                 <Clock size={16} color="var(--accent-yellow)" />
-                {dayStartTime ? `${dayStartTime.toLocaleDateString()} | ${dayStartTime.toLocaleTimeString()}` : 'N/A'}
+                {`${time.toLocaleDateString()} | ${time.toLocaleTimeString()}`}
               </div>
             )}
 
@@ -3763,7 +3846,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                           </div>
 
                           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            <span>Settled by: {delInfo.settled_by || 'Cashier'}</span>
+                            <span>Settled by: {delInfo.settled_by_name || 'Cashier'}</span>
                             <span>{settledAt ? new Date(settledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</span>
                           </div>
                         </div>
@@ -3863,7 +3946,9 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                                   const total = del.isPos ? (order.total_amount ?? 0) : (parseFloat(order.totalAmount) || 0);
                                   printData = {
                                     ...printData,
-                                    promoDiscount: del.isPos ? (order.discount || 0) : 0,
+                                    promoDiscount: del.isPos ? (order.promotion_discount || 0) : 0,
+                                    couponDiscount: del.isPos ? Math.max(0, (order.discount || 0) - (order.promotion_discount || 0) - (order.manual_discount || 0)) : 0,
+                                    manualDiscount: del.isPos ? (order.manual_discount || 0) : 0,
                                     loyaltyDiscount: order.loyalty_discount || 0,
                                     tax: order.tax_amount || 0,
                                     deliveryFee: order.delivery_fee || 0,
@@ -4057,6 +4142,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
               <div>
                 <h2 style={{ fontSize: '1.6rem', fontWeight: 'bold', color: 'white', marginBottom: '4px' }}>CRM Loyalty Program</h2>
                 <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Attach a customer to the current ticket to earn or redeem loyalty points.</p>
+                <WebPinButton />
               </div>
               <button
                 onClick={() => setShowNewCustomerForm(true)}
@@ -4739,20 +4825,37 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             )}
             {!isWaiterMode && (
             <div className="totals-row" style={{ padding: '1px 0', fontSize: '0.75rem', alignItems: 'center' }}>
-              <span>Discount</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <input 
-                  type="number" 
-                  min="0" max="100" 
-                  value={discountPercent} 
-                  onChange={e => handleDiscountChange(e.target.value)}
-                  className="no-spinners"
-                  style={{ width: '45px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: '#fbbf24', borderRadius: '3px', padding: '3px 5px', fontSize: '0.9rem', textAlign: 'center', outline: 'none' }}
-                />
-                <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>%</span>
-                <span style={{ marginLeft: '4px', color: '#fbbf24' }}>-Rs. {discountAmount.toFixed(2)}</span>
-              </div>
+              {discount ? (
+                <>
+                  <span>
+                    Discount {discount.percent}% ({discount.approvedBy})
+                    {discountAmount <= 0 && cart.length > 0 && <small style={{ display: 'block', color: '#f87171' }}>Not applied: promotional items get no extra discount</small>}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ color: '#fbbf24' }}>-Rs. {discountAmount.toFixed(2)}</span>
+                    <button onClick={clearDiscount} title="Remove discount" style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0 }}><X size={14} /></button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span>Discount</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <input
+                      type="number" min="0" max="100" value={discountDraft} placeholder="0"
+                      onChange={e => setDiscountDraft(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') requestDiscount(); }}
+                      className="no-spinners"
+                      style={{ width: '45px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: '#fbbf24', borderRadius: '3px', padding: '3px 5px', fontSize: '0.9rem', textAlign: 'center', outline: 'none' }}
+                    />
+                    <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>%</span>
+                    <button onClick={requestDiscount} style={{ background: 'var(--bg-panel)', border: '1px solid #fbbf24', color: '#fbbf24', borderRadius: '3px', padding: '3px 8px', cursor: 'pointer' }}>Apply</button>
+                  </div>
+                </>
+              )}
             </div>
+            )}
+            {couponDiscount > 0 && (
+              <div className="totals-row" style={{ padding: '1px 0', fontSize: '0.75rem', color: '#4edea3' }}><span>Coupon</span><span>-Rs. {couponDiscount.toFixed(2)}</span></div>
             )}
             {pointsRedeemed > 0 && (
               <div className="totals-row" style={{ padding: '1px 0', fontSize: '0.75rem', color: '#4edea3' }}>
@@ -4848,7 +4951,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
           <p style={{ color: 'var(--text-muted)', fontSize: '1.2rem', marginBottom: '30px' }}>Enter Cashier PIN to unlock</p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
             <input 
-              type="password" 
+              type="password" autoComplete="new-password" 
               value={terminalUnlockPin}
               onChange={e => setTerminalUnlockPin(e.target.value)}
               style={{ padding: '15px', fontSize: '1.5rem', textAlign: 'center', borderRadius: '8px', border: 'none', width: '250px', outline: 'none' }}
@@ -5229,7 +5332,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                           There are {pendingOrders.length} unsettled deliveries. Enter Admin Override PIN (9999) to close.
                         </p>
                         <input 
-                          type="password" 
+                          type="password" autoComplete="new-password" 
                           placeholder="Admin Override PIN" 
                           value={dayClosePin}
                           onChange={(e) => setDayClosePin(e.target.value)}
@@ -5326,12 +5429,35 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                 {/* Left Column - Core Configurations */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: '500' }}>Select Printer</label>
-                    <select value={posSettings.printerName} onChange={e => setPosSettings({...posSettings, printerName: e.target.value})} style={{ width: '100%', padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '8px', fontSize: '0.95rem' }}>
-                      <option>Default Printer</option>
-                      <option>Epson TM-T88V</option>
-                      <option>XP-80C Thermal</option>
+                    <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: '500' }}>Printer Connection</label>
+                    <select value={posSettings.printerMode || 'browser'} onChange={e => setPosSettings({...posSettings, printerMode: e.target.value})} style={{ width: '100%', padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '8px', fontSize: '0.95rem' }}>
+                      <option value="browser">Browser / system printer</option>
+                      <option value="usb">Direct USB (ESC/POS)</option>
+                      <option value="serial">Direct Serial or Bluetooth COM (ESC/POS)</option>
                     </select>
+                    <div style={{ display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
+                      <select value={posSettings.paperWidth || 80} onChange={e => setPosSettings({...posSettings, paperWidth: Number(e.target.value)})} style={{ flex: 1, padding: '8px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '8px' }}>
+                        <option value={80}>80 mm paper</option>
+                        <option value={58}>58 mm paper</option>
+                      </select>
+                      {posSettings.printerMode && posSettings.printerMode !== 'browser' && (
+                        <button type="button" className="btn-action" style={{ flex: 1, background: 'var(--bg-panel)', color: 'white', border: '1px solid var(--border-color)' }} onClick={async () => {
+                          try {
+                            const name = await connectPrinter(posSettings.printerMode);
+                            setToast({ message: `${name} connected`, type: 'success' });
+                          } catch (e: any) {
+                            setToast({ message: e?.message || 'No printer selected', type: 'error' });
+                          }
+                        }}>Connect printer</button>
+                      )}
+                      <button type="button" className="btn-action" style={{ flex: 1, background: 'var(--bg-panel)', color: 'white', border: '1px solid var(--border-color)' }} onClick={() => setPrintData({ type: 'BILL', data: testBill(), printCount: 1 })}>Test print</button>
+                    </div>
+                    {posSettings.printerMode && posSettings.printerMode !== 'browser' && (
+                      <label style={{ display: 'flex', gap: '8px', marginTop: '8px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                        <input type="checkbox" checked={!!posSettings.openDrawer} onChange={e => setPosSettings({...posSettings, openDrawer: e.target.checked})} />
+                        Open cash drawer when a bill prints
+                      </label>
+                    )}
                   </div>
                   <div>
                     <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: '500' }}>KOT Operation Mode</label>
@@ -5345,11 +5471,9 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                         : 'POS package: KOT workflow is enabled. The dedicated KDS option is available only with the KDS add-on.'}
                     </p>
                   </div>
-                  <div style={{ padding: '16px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
-                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 'bold' }}>Discount Password Protection</label>
-                    <input type="password" placeholder="Leave blank to disable" value={posSettings.discountPassword || ''} onChange={e => setPosSettings({...posSettings, discountPassword: e.target.value})} style={{ width: '100%', padding: '10px', background: '#0f172a', color: 'white', border: '1px solid var(--border-color)', borderRadius: '6px' }} />
-                    <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '6px', lineHeight: '1.4' }}>Cashiers will need this PIN to apply any discount.</p>
-                  </div>
+                  <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                    Discounts need a manager and the owner's discount key. The owner sets the key in Admin &gt; Store Info &amp; Discount Key.
+                  </p>
                 </div>
 
                 {/* Right Column - Policy & Rules */}
@@ -5438,27 +5562,24 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
         <div className="modal-overlay" style={{ zIndex: 10002 }}>
           <div className="modal-content animate-slide-up" style={{ width: '400px' }}>
             <div className="modal-header">
-              <h2><Lock size={24} color="#fbbf24" /> Manager Override</h2>
-              <X size={24} style={{cursor:'pointer'}} onClick={() => { setModalType('NONE'); setDiscountPasswordInput(''); setPendingDiscount(''); setPendingOverrideReason(null); }} />
+              <h2><Lock size={24} color="#fbbf24" /> Approve {Number(discountDraft)}% Discount</h2>
+              <X size={24} style={{cursor:'pointer'}} onClick={closeDiscountModal} />
             </div>
-            <div style={{ padding: '20px', textAlign: 'center' }}>
-              <p style={{ marginBottom: '20px', color: 'var(--text-muted)' }}>
-                {pendingOverrideReason === 'promotion_block'
-                  ? 'This item is already part of a Company Promotion. Enter the Manager PIN to override and apply an additional discount anyway.'
-                  : 'Enter Discount Password to authorize this change.'}
+            <form style={{ padding: '20px', textAlign: 'center' }} onSubmit={e => { e.preventDefault(); void approveDiscount(); }}>
+              <p style={{ marginBottom: '16px', color: 'var(--text-muted)' }}>
+                {isManagerLogin ? "Enter the owner's discount key." : "A manager must enter their phone, PIN and the owner's discount key."}
               </p>
-              <input type="password" value={discountPasswordInput} onChange={e => setDiscountPasswordInput(e.target.value)} placeholder="Enter Password" style={{ width: '100%', padding: '15px', fontSize: '1.5rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '20px', letterSpacing: '5px' }} autoFocus />
-              <button className="btn-action btn-order" onClick={() => {
-                if (discountPasswordInput === posSettings.discountPassword) {
-                  if (pendingOverrideReason === 'promotion_block') setPromotionOverrideActive(true);
-                  setDiscountPercent(Number(pendingDiscount) || 0);
-                  setToast({ message: 'Discount Applied!', type: 'success' });
-                  setModalType('NONE'); setDiscountPasswordInput(''); setPendingDiscount(''); setPendingOverrideReason(null);
-                } else {
-                  setToast({ message: 'Invalid Password', type: 'error' });
-                }
-              }} style={{ width: '100%', padding: '15px', fontSize: '1.1rem' }}>Authorize Discount</button>
-            </div>
+              {!isManagerLogin && (
+                <>
+                  <input type="tel" autoComplete="off" placeholder="Manager phone" value={managerPhoneInput} onChange={e => setManagerPhoneInput(e.target.value)} style={{ width: '100%', padding: '12px', fontSize: '1.1rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '12px' }} />
+                  <input type="password" autoComplete="new-password" placeholder="Manager PIN" value={managerPinInput} onChange={e => setManagerPinInput(e.target.value)} style={{ width: '100%', padding: '12px', fontSize: '1.1rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '12px' }} />
+                </>
+              )}
+              <input type="password" autoComplete="new-password" placeholder="Owner's discount key" value={discountKeyInput} onChange={e => setDiscountKeyInput(e.target.value)} style={{ width: '100%', padding: '12px', fontSize: '1.1rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '12px' }} autoFocus />
+              <button type="submit" className="btn-action btn-order" disabled={discountBusy || !discountKeyInput} style={{ width: '100%', padding: '15px', fontSize: '1.1rem' }}>
+                {discountBusy ? 'Checking...' : 'Authorize Discount'}
+              </button>
+            </form>
           </div>
         </div>
       )}
@@ -5481,7 +5602,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                   value={customerPhone}
                   onChange={e => setCustomerPhone(e.target.value)}
                   onFocus={() => { if (customerSearchResults.length > 0) setShowCustomerDropdown(true); }}
-                  placeholder="0300-1234567"
+                  placeholder="03XX-XXXXXXX"
                   style={{ width: '100%', padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', outline: 'none' }}
                   autoFocus
                 />
@@ -5625,6 +5746,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
               <span style={{ color: '#fbbf24' }}>👑 {deriveLoyaltyTierLabel(crmHistoryModal.loyalty_points ?? 0)}</span>
             </div>
 
+            <WebPinButton key={crmHistoryModal.id} phone={crmHistoryModal.phone} />
+
             {/* Tab bar -- same 4 sections as the website's Account page */}
             <div style={{ display: 'flex', gap: '8px', padding: '14px 20px 0', borderBottom: '1px solid var(--border-color)', overflowX: 'auto' }}>
               {([
@@ -5747,7 +5870,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
             </div>
             <div style={{ padding: '20px', textAlign: 'center' }}>
               <p style={{ marginBottom: '20px', color: 'var(--text-muted)' }}>This KOT has already been printed. Please enter Manager PIN to authorize duplicate reprint.</p>
-              <input type="password" value={managerPassword} onChange={e => setManagerPassword(e.target.value)} placeholder="Enter PIN" style={{ width: '100%', padding: '15px', fontSize: '1.5rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '20px', letterSpacing: '5px' }} autoFocus />
+              <input type="password" autoComplete="new-password" value={managerPassword} onChange={e => setManagerPassword(e.target.value)} placeholder="Enter PIN" style={{ width: '100%', padding: '15px', fontSize: '1.5rem', textAlign: 'center', background: 'var(--bg-base)', border: '1px solid var(--border-color)', color: 'white', borderRadius: '5px', marginBottom: '20px', letterSpacing: '5px' }} autoFocus />
               <button className="btn-action btn-order" onClick={() => {
                 if (managerPassword === '1234') {
                   triggerKotPrint(pendingDuplicateKot);
@@ -5776,7 +5899,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
               </div>
               <p style={{ color: '#cbd5e1', marginBottom: '20px', fontSize: '1.1rem', padding: '0 20px', lineHeight: '1.5' }}>The following ticket was sent to the kitchen hot grill station printers:</p>
               <div style={{ background: 'white', borderRadius: '5px', overflow: 'hidden', margin: '0 auto 30px', display: 'inline-block', textAlign: 'left', boxShadow: '0 10px 25px rgba(0,0,0,0.5)' }}>
-                 <PrintKOT {...printData.data} />
+                 <PrintKOT {...printData.data} store={storeInfo} />
               </div>
               <button className="btn-action" onClick={() => { setModalType('NONE'); setPrintData({ type: 'NONE', data: null, printCount: 1 }); }} style={{ width: '100%', padding: '15px', background: 'var(--accent-yellow)', color: 'black', fontWeight: 'bold', fontSize: '1.1rem', borderRadius: '5px', border: 'none', cursor: 'pointer' }}>
                 CLOSE TICKET
@@ -5871,7 +5994,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
                     <div>
                       <div style={{ color: '#4edea3', fontWeight: 'bold', fontFamily: 'monospace' }}>{appliedCoupon.code}</div>
-                      <div style={{ color: '#94a3b8', fontSize: '0.8rem' }}>-Rs. {appliedCoupon.discount.toFixed(2)} applied</div>
+                      <div style={{ color: '#94a3b8', fontSize: '0.8rem' }}>-Rs. {couponDiscount.toFixed(2)} applied</div>
                     </div>
                     <button onClick={() => { setAppliedCoupon(null); setCouponError(''); }} style={{ padding: '8px 14px', background: 'transparent', border: '1px solid #334155', borderRadius: '6px', color: '#94a3b8', cursor: 'pointer' }}>Remove</button>
                   </div>
@@ -5958,8 +6081,16 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
               )}
               <button className="btn-action" onClick={async () => {
                 let tendered = paymentMethod === 'Split' ? (Number(splitCash) + Number(splitCard)) : (paymentMethod === 'Cash' ? Number(cashGiven) : grandTotal);
-                if (tendered < grandTotal) return setToast({ message: 'Tendered amount is less than total', type: 'error' });
-                const returnAmount = Math.max(0, tendered - grandTotal);
+                // Price it on the server right now: that is the amount that gets
+                // stored, printed and counted in the drawer.
+                const fresh = await ensureQuote();
+                if (!fresh && (discount || appliedCoupon || pointsToRedeem > 0)) {
+                  return setToast({ message: 'Cannot reach the server to confirm the discount. Try again, or remove it.', type: 'error' });
+                }
+                let payTotal = fresh?.total ?? grandTotal;
+                if (paymentMethod !== 'Cash' && paymentMethod !== 'Split') tendered = payTotal;
+                if (tendered < payTotal) return setToast({ message: `Tendered amount is less than total (Rs. ${payTotal.toFixed(2)})`, type: 'error' });
+                let savedOrder: any = null;
                 let customerId = liveCustomer?.id || null;
                 
                 // A GUEST with a phone number becomes a registered customer at checkout.
@@ -5981,7 +6112,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     store_id: currentUser?.store_id,
                     created_by: currentUser?.id || 1,
                     customer_id: customerId || undefined,
-                    discount: totalDiscountAmount,
+                    discount_approval_id: discount?.approvalId,
+                    cash_amount: paymentMethod === 'Split' ? Math.max(0, payTotal - Number(splitCard)) : undefined,
                     payment_method: isDeliveryOrder ? 'COD' : paymentMethod.toUpperCase(),
                     order_source: orderType,
                     // Was previously sent unconditionally regardless of
@@ -6008,15 +6140,15 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     items: cart.map(i => ({
                       product_id: i.id || 1,
                       variant_id: i.variant_id,
+                      ...cartEngine.lineExtraIds(i),
                       quantity: i.qty,
                       price: i.price,
                       special_inst: i.modifiers?.length > 0 ? i.modifiers.map((m: any) => `+ ${m.name}`).join(', ') : ''
                     })),
                     // MARKETING-003 §9 — Order Details / Promotion Stack Explainer audit trail
-                    manager_override_by: promotionOverrideActive ? (currentUser?.id || undefined) : undefined,
-                    coupon_blocked: cartHasCompanyPromotion() && !promotionOverrideActive,
-                    loyalty_blocked: cartHasCompanyPromotion() && !promotionOverrideActive,
-                    rejected_promotions: cartHasCompanyPromotion() && !promotionOverrideActive
+                    coupon_blocked: cartHasCompanyPromotion(),
+                    loyalty_blocked: cartHasCompanyPromotion(),
+                    rejected_promotions: cartHasCompanyPromotion()
                       ? [
                           { type: 'coupon', reason: 'Company Promotion Active. Additional discounts cannot be applied.' },
                           { type: 'loyalty', reason: 'Company Promotion Active. Additional discounts cannot be applied.' },
@@ -6034,20 +6166,22 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                       body: JSON.stringify(payload)
                     });
                     const data = await res.json();
-                    if (res.status === 403 || res.status === 401 || res.status === 409) {
+                    if (res.status === 400 || res.status === 403 || res.status === 401 || res.status === 409) {
                       // A business-rule rejection from within the order transaction — either
                       // the table is already occupied, or the loyalty points couldn't be
                       // redeemed (e.g. insufficient balance). Either way it's not a
                       // connectivity issue, so do NOT fall back to the offline path below;
                       // let the cashier fix the input and retry.
                       const errMsg = data?.reason ? `Order blocked: ${data.reason} (${data?.message || 'Entitlement required'})` : (data?.message || 'This order could not be completed.');
+                      if (/discount approval/i.test(errMsg)) clearDiscount();
                       setToast({ message: errMsg, type: 'error' });
                       setAlertModalMessage(errMsg);
                       return;
                     }
                     if (!res.ok) throw new Error(data.message || 'Order failed');
 
-                    const realOrderId = data?.order?.id ?? data?.id;
+                    savedOrder = data?.order ?? data;
+                    payTotal = savedOrder?.total_amount ?? payTotal;
                     // DELIVERY GATE: Do not add pre-READY delivery order to activeDeliveries.
                     // It will enter activeDeliveries when kitchen marks it READY.
 
@@ -6057,6 +6191,10 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     setCouponError('');
                   } catch (e) {
                     console.error('API Error:', e);
+                    // A discounted sale can only be recorded by the server.
+                    if (discount || appliedCoupon || pointsToRedeem > 0) {
+                      return setToast({ message: 'Order was not saved: server unreachable. Retry to keep the discount.', type: 'error' });
+                    }
                     setToast({ message: 'Error submitting order to backend, falling back to local.', type: 'error' });
                     // Offline fallback
                     const nextOrderId = Math.floor(Math.random() * 100000);
@@ -6069,7 +6207,7 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     const newKot = {
                       orderId: nextOrderId,
                       // Same key as the failed online attempt: if the server actually created it, sync skips this copy.
-                      client_request_id: getOrderRequestId(appliedCoupon?.code || ''),
+                      client_request_id: getOrderRequestId(''),
                       type: orderType === 'Dine In' ? `Dine In (${tableNumber})` : orderType,
                       customer: customerName,
                       customerPhone: customerPhone,
@@ -6079,7 +6217,8 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                       notes: orderNotes,
                       timePlaced: new Date().toLocaleTimeString(),
                       status: 'NEW' as const,
-                      totalAmount: grandTotal,
+                      totalAmount: payTotal,
+                      soldAt: new Date().toISOString(),
                       paymentMethod: isDeliveryOrder ? 'COD' : paymentMethod,
                       itemsData: JSON.stringify(cart),
                       created_by: currentUser?.id || 1,
@@ -6095,29 +6234,34 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                     }
                   }
                 }
-                const cartWithPromo = cart.map(item => ({
+                const cartWithPromo = cart.map((item, idx) => ({
                   ...item,
+                  price: savedOrder?.items?.[idx]?.price ?? item.price,
                   promoPct: getProductDiscount(item),
                   discountedPrice: item.price - (item.price * (getProductDiscount(item) / 100))
                 }));
 
+                // Money lines come from the saved order, so the receipt, the
+                // order and the cash account show the same figures.
+                const saved = savedOrder?.total_amount !== undefined ? savedOrder : null;
+                const receiptPromo = saved ? Number(saved.promotion_discount || 0) : promoDiscountAmount;
+                const receiptManual = saved ? Number(saved.manual_discount || 0) : discountAmount;
                 const currentOrder = {
+                  orderId: saved?.id,
                   orderType: orderType === 'Dine In' ? `Dine In (${tableNumber})` : orderType,
                   cart: cartWithPromo,
-                  subTotal,
-                  tax,
+                  subTotal: saved ? cartWithPromo.reduce((sum, i) => sum + i.price * i.qty, 0) : subTotal,
+                  tax: saved ? saved.tax_amount : tax,
                   taxPercent: branchSettings?.tax_percentage ?? 0,
-                  deliveryFee,
-                  discount: totalDiscountAmount,
-                  promoDiscount: promoDiscountAmount,
-                  // Independently computed now (see cartEngine.calculateOrderTotals)
-                  // instead of the old single discountPercent relabeling trick, so
-                  // manual discount and loyalty redemption can coexist on one order.
-                  manualDiscount: discountAmount,
-                  loyaltyDiscount,
-                  grandTotal,
+                  deliveryFee: saved ? saved.delivery_fee : deliveryFee,
+                  promoDiscount: receiptPromo,
+                  manualDiscount: receiptManual,
+                  couponDiscount: saved ? Math.max(0, Number(saved.discount || 0) - receiptPromo - receiptManual) : 0,
+                  loyaltyDiscount: saved ? saved.loyalty_discount : loyaltyDiscount,
+                  grandTotal: payTotal,
+                  paymentMethod,
                   cashGiven: tendered,
-                  returnAmount,
+                  returnAmount: Math.max(0, tendered - payTotal),
                   time: new Date().toLocaleString()
                 };
 
@@ -6128,7 +6272,6 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
                 }
                 setOrderNotes('');
                 setCart([]); setCashGiven(''); setModalType('NONE');
-                setPromotionOverrideActive(false); // one-transaction-only manual override
                 setToast({ message: isDeliveryOrder ? 'Delivery Order Sent to Kitchen (COD)!' : 'Transaction Complete!', type: 'success' });
                 if (!isDeliveryOrder && posSettings.tillLockEnabled) setIsTillLocked(false);
               }} style={{ width: '100%', padding: '15px', fontSize: '1.1rem', background: 'var(--accent-green)', color: '#00311f', fontWeight: 'bold', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px' }}>
@@ -6301,13 +6444,13 @@ function POSApp({ currentUser, dayStartTime, onLogout, onCashOut, hasKdsPackage 
       {/* HIDDEN PRINT AREA */}
       <div id="print-area">
         {printData.type === 'BILL' && Array.from({ length: printData.printCount }).map((_, i) => (
-          <div key={i} style={{ pageBreakAfter: 'always' }}><PrintBill {...printData.data} /></div>
+          <div key={i} style={{ pageBreakAfter: 'always' }}><PrintBill {...printData.data} store={storeInfo} /></div>
         ))}
         {printData.type === 'KOT' && Array.from({ length: printData.printCount }).map((_, i) => (
-          <div key={i} style={{ pageBreakAfter: 'always' }}><PrintKOT {...printData.data} /></div>
+          <div key={i} style={{ pageBreakAfter: 'always' }}><PrintKOT {...printData.data} store={storeInfo} /></div>
         ))}
         {printData.type === 'SHIFT_CLOSE' && (
-          <div style={{ pageBreakAfter: 'always' }}><PrintShiftCloseReceipt {...printData.data} /></div>
+          <div style={{ pageBreakAfter: 'always' }}><PrintShiftCloseReceipt {...printData.data} storeName={storeInfo?.store_name || printData.data?.storeName} /></div>
         )}
       </div>
     </div>
@@ -6716,31 +6859,17 @@ const POS_AUTHORIZED_ROLES = [
 
 export default function App() {
   const isWaiterModeURL = window.location.pathname.endsWith('/waiter') || window.location.search.includes('mode=waiter');
-  // KDS ("/kitchen") gets its own storage key so a POS session and a KDS
-  // session on the same browser never share (and therefore never clobber
-  // or co-logout) each other -- previously both fell through to the same
-  // 'd4u_main_user' key, so logging out of one wiped the other's session too.
-  const isKdsModeURL = window.location.pathname === '/kitchen';
-  const userStorageKey = isWaiterModeURL ? 'd4u_waiter_user' : isKdsModeURL ? 'd4u_kds_user' : 'd4u_main_user';
+  // KDS ("/kitchen") has its own user, tokens and device id (see pos/session),
+  // so signing in or out there never touches the POS session in another tab.
+  const userStorageKey = isWaiterModeURL ? 'd4u_waiter_user' : IS_KDS ? 'd4u_kds_user' : 'd4u_main_user';
 
   const [settings, setSettings] = useState<any>(null);
   const [loggedInUser, setLoggedInUser] = useState<typeof USERS[0] | null>(() => {
     try {
+      // A remembered KDS name without its own token is not a session.
+      if (IS_KDS && !getAccessToken()) return null;
       const u = localStorage.getItem(userStorageKey);
-      if (u) return JSON.parse(u);
-      // Seamless migration if Chef logged in from /pos:
-      if (isKdsModeURL) {
-        const main = localStorage.getItem('d4u_main_user');
-        if (main) {
-          const parsed = JSON.parse(main);
-          if (parsed?.role === 'Chef') {
-            localStorage.setItem('d4u_kds_user', main);
-            localStorage.removeItem('d4u_main_user');
-            return parsed;
-          }
-        }
-      }
-      return null;
+      return u ? JSON.parse(u) : null;
     } catch {
       return null;
     }
@@ -6801,17 +6930,28 @@ export default function App() {
     if (loggedInUser?.role === 'Waiter') {
       socket.emit('waiter_disconnected', { store_id: loggedInUser.store_id });
       if ((loggedInUser as any).sessionId) {
-        fetch(`${BACKEND_URL}/terminal/sessions/${(loggedInUser as any).sessionId}/logout`, { method: 'POST' }).catch(() => {});
+        fetch(`${BACKEND_URL}/terminal/sessions/${(loggedInUser as any).sessionId}/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${getAccessToken()}` },
+        }).catch(() => {});
       }
       localStorage.removeItem('d4u_waiter_session_id');
     }
     setLoggedInUser(null);
-    setIsCashedIn(false);
-    setDayStartTime(null);
-    setDayStartTime(null);
     localStorage.removeItem(userStorageKey);
-    localStorage.removeItem('d4u_day_start');
-    localStorage.setItem('d4u_is_cashed_in', 'false');
+    if (IS_WAITER) {
+      clearTokens();
+    } else if (IS_KDS) {
+      // The cash drawer and Day Start state belong to the POS; leave them.
+      clearTokens();
+      localStorage.removeItem('chef_token');
+      localStorage.removeItem('chef_session_id');
+    } else {
+      setIsCashedIn(false);
+      setDayStartTime(null);
+      localStorage.removeItem('d4u_day_start');
+      localStorage.setItem('d4u_is_cashed_in', 'false');
+    }
     setForceShowLogin(true);
   };
 
@@ -6840,9 +6980,10 @@ export default function App() {
   // later when an already-open day was found, causing a visible screen flash.
   useEffect(() => {
     const user = loggedInUser;
-    const needsDayGate = !!user && POS_AUTHORIZED_ROLES.some(role => role.toLowerCase() === String(user.role || '').trim().toLowerCase());
+    const needsDayGate = !IS_KDS && !!user && POS_AUTHORIZED_ROLES.some(role => role.toLowerCase() === String(user.role || '').trim().toLowerCase());
     if (!needsDayGate) {
       if (!user && import.meta.env.DEV) setDayGateState('ready');
+      if (IS_KDS) setDayGateState('ready');
       return;
     }
 
@@ -6919,20 +7060,19 @@ export default function App() {
   useEffect(() => {
     if (loggedInUser) {
       localStorage.setItem(userStorageKey, JSON.stringify(loggedInUser));
-      if (loggedInUser.role === 'Chef') {
-        localStorage.setItem('d4u_kds_user', JSON.stringify(loggedInUser));
-      }
     } else {
       localStorage.removeItem(userStorageKey);
     }
   }, [loggedInUser, userStorageKey]);
 
   useEffect(() => {
+    if (IS_KDS) return;
     if (dayStartTime) localStorage.setItem('d4u_day_start', dayStartTime.toISOString());
     else localStorage.removeItem('d4u_day_start');
   }, [dayStartTime]);
 
   useEffect(() => {
+    if (IS_KDS) return;
     localStorage.setItem('d4u_is_cashed_in', JSON.stringify(isCashedIn));
     localStorage.setItem('d4u_cashin_amt', cashInAmount.toString());
   }, [isCashedIn, cashInAmount]);
@@ -6982,13 +7122,10 @@ export default function App() {
     setDayGateState('checking');
     setDayStartTime(null);
     setForceShowLogin(false);
-    if (user?.role === 'Chef') {
-      localStorage.setItem('d4u_kds_user', JSON.stringify(user));
-    }
   };
 
   // Show login if auth is enabled OR user manually logged out
-  if (forceShowLogin || (settings.module_auth_enabled && !loggedInUser)) {
+  if (forceShowLogin || ((settings.module_auth_enabled || IS_KDS) && !loggedInUser)) {
     return <LoginScreen onLogin={handleUserLogin} />;
   }
 
@@ -7007,14 +7144,14 @@ export default function App() {
     return <TvBoard />;
   }
 
-  if (activeUser.role === 'Chef') {
+  if (IS_KDS || activeUser.role === 'Chef') {
     // Chef role always means KDS -- but it used to render KDS in place at
     // WHATEVER path was open (including "/", the POS's own root), so a
     // browser that had a Chef logged in showed Kitchen at "/" instead of the
     // POS register. "/kitchen" is the one canonical URL for this view; land
     // there via a real redirect instead, so "/pos" is reserved for POS/login
     // and the address bar always matches what's on screen.
-    if (window.location.pathname !== '/kitchen') {
+    if (!IS_KDS) {
       window.location.replace('/kitchen');
       return null;
     }
@@ -7025,7 +7162,7 @@ export default function App() {
           <h1 style={{ fontSize: '2rem', margin: 0 }}>Kitchen Display is Disabled</h1>
           <p style={{ color: '#94a3b8', marginTop: '10px' }}>The KDS module has been turned off by the Head Office.</p>
           <button
-            onClick={() => { setLoggedInUser(null); localStorage.removeItem(userStorageKey); }}
+            onClick={handleLogout}
             style={{ marginTop: '20px', background: '#3b82f6', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}
           >
             Logout
@@ -7047,7 +7184,7 @@ export default function App() {
 
     return (
       <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
-        <KitchenDisplay currentUser={activeUser} onLogout={() => setLoggedInUser(null)} />
+        <KitchenDisplay currentUser={activeUser} onLogout={handleLogout} />
       </div>
     );
   }

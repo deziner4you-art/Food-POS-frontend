@@ -42,9 +42,9 @@ describe('BusinessDayController', () => {
   });
 
   describe('@RequirePermissions metadata (Task #2O-B migration)', () => {
-    it('GET /business-day/current requires pos.business_day.read, not the legacy sales.view', () => {
+    it('GET /business-day/current is also open to kitchen roles', () => {
       const metadata = Reflect.getMetadata(PERMISSIONS_KEY, controller.getCurrentDay);
-      expect(metadata).toEqual(['pos.business_day.read']);
+      expect(metadata).toEqual(['pos.business_day.read', 'kitchen.tickets.read']);
     });
 
     it('GET /business-day/history requires pos.business_day.read, not the legacy sales.view', () => {

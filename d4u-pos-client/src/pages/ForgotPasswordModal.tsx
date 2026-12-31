@@ -91,8 +91,8 @@ export default function ForgotPasswordModal({ backendUrl, onClose }: Props) {
             {info && <p style={{ margin: 0, color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: 8, fontSize: 12, textAlign: 'center' }}>{info}</p>}
             {useTotp && <p style={{ margin: 0, color: '#475569', fontSize: 13, textAlign: 'center' }}>Enter the 6-digit code from your Google Authenticator app (or a recovery code).</p>}
             <input style={{ ...input, letterSpacing: 8, textAlign: 'center', fontSize: 20 }} value={otp} onChange={e => setOtp(useTotp ? e.target.value.replace(/[^0-9A-Za-z-]/g, '').slice(0, 11) : e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder={useTotp ? '123456' : '000000'} inputMode={useTotp ? 'text' : 'numeric'} required autoFocus />
-            <input style={input} type="password" value={newPin} onChange={e => setNewPin(e.target.value)} placeholder="New password / PIN" required />
-            <input style={input} type="password" value={confirmPin} onChange={e => setConfirmPin(e.target.value)} placeholder="Confirm new password / PIN" required />
+            <input style={input} type="password" autoComplete="new-password" value={newPin} onChange={e => setNewPin(e.target.value)} placeholder="New password / PIN" required />
+            <input style={input} type="password" autoComplete="new-password" value={confirmPin} onChange={e => setConfirmPin(e.target.value)} placeholder="Confirm new password / PIN" required />
             {error && <p style={{ margin: 0, color: '#dc2626', fontSize: 13, textAlign: 'center' }}>{error}</p>}
             <button type="submit" style={btn} disabled={busy || (useTotp ? otp.length < 6 : otp.length !== 6)}>{busy ? 'Saving…' : 'Reset password'}</button>
             {useTotp

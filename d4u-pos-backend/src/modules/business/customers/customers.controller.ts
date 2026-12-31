@@ -8,7 +8,7 @@ import {
   Query,
   Delete,
 } from '@nestjs/common';
-import { RequireModule, RequirePermissions, CurrentUser, Public } from '../../../common/decorators';
+import { RequireModule, RequirePermissions, CurrentUser } from '../../../common/decorators';
 import { assertTenantStoreAccess } from '../../../common/utils/tenant.util';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { CustomersService } from './customers.service';
@@ -76,8 +76,8 @@ export class CustomersController {
   }
 
   // POST /customers — نیا گاہک
+  // Not public: an existing number returns that customer's saved addresses.
   @RequirePermissions('crm.customers.create')
-  @Public()
   @Post()
   createCustomer(@CurrentUser() user: any, @Body() body: CreateCustomerDto) {
     console.log(`[CRM] New Customer: ${body.name} — ${body.phone}`);

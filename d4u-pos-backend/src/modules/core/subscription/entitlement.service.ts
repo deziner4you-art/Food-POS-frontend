@@ -65,6 +65,10 @@ export class EntitlementService {
     user: any,
     requestedStoreId?: unknown,
   ): Promise<CapabilitySnapshot> {
+    // Paired waiter tablets have no User row: their token's sub is 'terminal-session-N'.
+    const terminal = /^terminal-session-(\d+)$/.exec(String(user?.sub ?? ''));
+    if (terminal) return this.resolveForTerminalSession(Number(terminal[1]), requestedStoreId);
+
     const userId = positiveInteger(user?.sub);
     if (!userId) throw new ForbiddenException('Authenticated user context is invalid.');
 
@@ -105,6 +109,20 @@ export class EntitlementService {
     }
 
     return this.buildSnapshot(store);
+  }
+
+  /** A tablet may only act on its own store, and only until the cashier disconnects it. */
+  private async resolveForTerminalSession(sessionId: number, requestedStoreId?: unknown): Promise<CapabilitySnapshot> {
+    const session = await this.prisma.terminalSession.findUnique({
+      where: { id: sessionId },
+      select: { store_id: true, is_active: true },
+    });
+    if (!session?.is_active) throw new ForbiddenException('This tablet is no longer connected. Pair it again.');
+    const requested = positiveInteger(requestedStoreId) ?? session.store_id;
+    if (requested !== session.store_id) {
+      throw new ForbiddenException('The requested store is outside the active workspace.');
+    }
+    return this.resolveForStore(session.store_id);
   }
 
   /** Store-scoped resolver for future backend module guards. */

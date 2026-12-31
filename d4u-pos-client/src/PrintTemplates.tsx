@@ -1,11 +1,12 @@
 import React from 'react';
 
-export const PrintBill = ({ cart, subTotal, tax, taxPercent, grandTotal, cashGiven, returnAmount, time, orderType, orderId, paymentMethod, cashOutAmount, cashOutReason, promoDiscount, manualDiscount, deliveryFee, loyaltyDiscount }: any) => (
+export const PrintBill = ({ store, couponDiscount, cart, subTotal, tax, taxPercent, grandTotal, cashGiven, returnAmount, time, orderType, orderId, paymentMethod, cashOutAmount, cashOutReason, promoDiscount, manualDiscount, deliveryFee, loyaltyDiscount }: any) => (
   <div style={{ padding: '10px', width: '80mm', fontFamily: 'monospace', color: 'black', background: 'white', letterSpacing: '-0.5px' }}>
     <div style={{ textAlign: 'center', marginBottom: '15px' }}>
-      <h2 style={{ margin: 0, fontSize: '1.8rem', fontWeight: '900', textTransform: 'uppercase' }}>D4U POS</h2>
-      <p style={{ margin: '2px 0', fontSize: '0.9rem', fontWeight: 'bold' }}>123 Food Street, City</p>
-      <p style={{ margin: '2px 0', fontSize: '0.9rem', fontWeight: 'bold' }}>TEL: 0300-1234567</p>
+      <h2 style={{ margin: 0, fontSize: '1.8rem', fontWeight: '900', textTransform: 'uppercase' }}>{store?.brand_name || store?.store_name || 'D4U POS'}</h2>
+      {store?.store_name && store.store_name !== store.brand_name && <p style={{ margin: '2px 0', fontSize: '0.9rem', fontWeight: 'bold' }}>{store.store_name}</p>}
+      {store?.address && <p style={{ margin: '2px 0', fontSize: '0.9rem', fontWeight: 'bold' }}>{store.address}</p>}
+      {store?.phone && <p style={{ margin: '2px 0', fontSize: '0.9rem', fontWeight: 'bold' }}>TEL: {store.phone}</p>}
     </div>
     
     <div style={{ borderBottom: '2px dashed black', paddingBottom: '5px', marginBottom: '5px' }}>
@@ -62,6 +63,9 @@ export const PrintBill = ({ cart, subTotal, tax, taxPercent, grandTotal, cashGiv
           {manualDiscount > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>DISCOUNT</span><span>-{manualDiscount?.toFixed(2)}</span></div>
           )}
+          {couponDiscount > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>COUPON</span><span>-{couponDiscount?.toFixed(2)}</span></div>
+          )}
           {loyaltyDiscount > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>LOYALTY DISCOUNT</span><span>-{loyaltyDiscount?.toFixed(2)}</span></div>
           )}
@@ -85,16 +89,18 @@ export const PrintBill = ({ cart, subTotal, tax, taxPercent, grandTotal, cashGiv
     )}
     
     <div style={{ textAlign: 'center', fontSize: '0.9rem', fontWeight: 'bold' }}>
+      {store?.footer && <p style={{ margin: '2px 0' }}>{store.footer}</p>}
       <p style={{ margin: '2px 0' }}>*** THANK YOU ***</p>
-      <p style={{ margin: '2px 0' }}>POWERED BY ANTIGRAVITY</p>
+      <p style={{ margin: '2px 0' }}>POWERED BY D4U POS</p>
     </div>
   </div>
 );
 
-export const PrintKOT = ({ orderId, type, items, notes, time, isDuplicate }: any) => (
+export const PrintKOT = ({ store, orderId, type, items, notes, time, isDuplicate }: any) => (
   <div style={{ padding: '10px', width: '80mm', fontFamily: 'monospace', color: 'black', background: 'white', letterSpacing: '-0.5px' }}>
     <div style={{ textAlign: 'center', marginBottom: '5px' }}>
       <h2 style={{ margin: '0 0 5px 0', fontSize: '1.4rem', fontWeight: '900' }}>-- KITCHEN TICKET --</h2>
+      {store?.store_name && <div style={{ fontWeight: 'bold' }}>{store.store_name}</div>}
       {isDuplicate && <h3 style={{ margin: '0 0 5px 0', background: 'black', color: 'white', display: 'inline-block', padding: '2px 5px' }}>DUPLICATE REPRINT</h3>}
       <div style={{ fontSize: '1.2rem', fontWeight: '900' }}>ORDER: {orderId}</div>
     </div>

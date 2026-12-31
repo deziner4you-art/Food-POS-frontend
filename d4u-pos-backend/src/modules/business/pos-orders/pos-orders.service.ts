@@ -1,4 +1,5 @@
-import { consumeCoupon } from '../coupons/coupon.util';
+import { consumeCoupon, releaseCoupon } from '../coupons/coupon.util';
+import { priceFromCatalog } from '../../../common/utils/catalog-price.util';
 import {
   Injectable,
   NotFoundException,
@@ -41,10 +42,23 @@ export class PosOrdersService {
     // Waiter's "My Orders" tab — only orders created from their own terminal session.
     if (terminal_session_id) where.terminal_session_id = terminal_session_id;
 
-    return this.prisma.order.findMany({
+    const orders = await this.prisma.order.findMany({
       where,
       include: { items: { include: { product: true } }, customer: true, kot: true, rider: true },
       orderBy: { id: 'desc' },
+    });
+    return this.withSettledByNames(orders);
+  }
+
+  // delivery_info.settled_by holds a user id; screens need the person's name.
+  private async withSettledByNames<T extends { delivery_info?: any }>(orders: T[]): Promise<T[]> {
+    const ids = [...new Set((orders ?? []).map((o) => Number(o.delivery_info?.settled_by)).filter((id) => id > 0))];
+    if (ids.length === 0) return orders;
+    const users = await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+    const names = new Map(users.map((u) => [u.id, u.name]));
+    return orders.map((o) => {
+      const name = names.get(Number(o.delivery_info?.settled_by));
+      return name ? { ...o, delivery_info: { ...o.delivery_info, settled_by_name: name } } : o;
     });
   }
 
@@ -78,6 +92,8 @@ export class PosOrdersService {
       quantity: number;
       price: number;
       special_inst?: string;
+      modifier_ids?: number[];
+      topping_ids?: number[];
     }[];
     discount?: number;
     payment_method?: string;
@@ -90,6 +106,9 @@ export class PosOrdersService {
     notes?: string;
     couponCode?: string;
     client_request_id?: string;
+    discount_approval_id?: string;
+    // Cash part of a Split payment.
+    cash_amount?: number;
     manager_override_by?: number;
     coupon_blocked?: boolean;
     loyalty_blocked?: boolean;
@@ -126,14 +145,19 @@ export class PosOrdersService {
       where: { store_id: body.store_id, status: 'OPEN' },
       orderBy: { id: 'desc' },
     });
-    const pricingResult = await this.pricing.calculatePricing({
-      store_id: body.store_id,
-      items: body.items,
-      couponCode: body.couponCode,
-      orderType: body.order_source === 'Delivery' ? 'DELIVERY' : 'OTHER',
-      customer_id: body.customer_id,
-      pointsToRedeem: body.redeem_points,
-    });
+    // A waiter tablet has no user account of its own (created_by 0).
+    if (body.terminal_session_id && !body.created_by) {
+      if (!openDay) throw new BadRequestException('The business day is not open. Ask the cashier to start the day.');
+      body.created_by = openDay.started_by;
+    }
+
+    // A manual discount exists only if the server itself approved it.
+    const approval = body.discount_approval_id
+      ? await this.findUsableApproval(body.discount_approval_id, body.store_id, body.created_by)
+      : null;
+
+    const { items, pricingResult } = await this.priceCart(body, approval?.percent);
+    body.items = items;
 
     const total_amount = pricingResult.total;
     const discount = pricingResult.discount;
@@ -162,6 +186,8 @@ export class PosOrdersService {
           delivery_fee,
           loyalty_discount,
           points_redeemed,
+          manual_discount: pricingResult.manualDiscount ?? 0,
+          discount_approved_by: approval?.approved_by ?? null,
           status: 'PENDING',
           order_source: isDelivery ? 'Delivery' : (body.order_source ?? 'WALKIN'),
           payment_method: isDelivery ? 'COD' : (body.payment_method ?? 'CASH'),
@@ -198,6 +224,21 @@ export class PosOrdersService {
         },
         include: { items: { include: { product: true, variant: true } } },
       });
+
+      if (approval) await this.consumeApproval(tx, approval.id, order.id);
+
+      // Counter cash goes into the day's cash account with the order's own total.
+      if (order.payment_status === 'PAID' && openDay) {
+        await this.recordCounterCash(tx, {
+          store_id: body.store_id,
+          business_day_id: openDay.id,
+          user_id: body.created_by,
+          order_id: order.id,
+          method: order.payment_method,
+          total: total_amount,
+          splitCash: body.cash_amount,
+        });
+      }
 
       // Coupon redemption -- atomic with the order: a coupon that was used by
       // someone else a moment ago aborts (rolls back) this whole order.
@@ -334,6 +375,80 @@ export class PosOrdersService {
     return { success: true, order: result };
   }
 
+  // Server price of a cart: what createOrder will charge, without writing.
+  async quoteOrder(body: any) {
+    const approval = body.discount_approval_id
+      ? await this.findUsableApproval(body.discount_approval_id, body.store_id, body.created_by)
+      : null;
+    const { pricingResult } = await this.priceCart(body, approval?.percent);
+    return pricingResult;
+  }
+
+  // Prices come from the catalog, whatever the till or waiter tablet sent.
+  private async priceCart(body: any, manualDiscountPercent?: number) {
+    const store = await this.prisma.store.findUnique({ where: { id: body.store_id }, select: { brand_id: true } });
+    if (!store) throw new BadRequestException(`Store #${body.store_id} not found.`);
+    const items = await priceFromCatalog(this.prisma, body.store_id, store.brand_id as number, body.items, {
+      requireSellable: false,
+      keepHigherClientPrice: 'always',
+    });
+    const pricingResult = await this.pricing.calculatePricing({
+      store_id: body.store_id,
+      items: items as any,
+      channel: 'pos',
+      couponCode: body.couponCode,
+      orderType: String(body.order_source || '').toUpperCase() === 'DELIVERY' ? 'DELIVERY' : 'OTHER',
+      customer_id: body.customer_id,
+      pointsToRedeem: body.redeem_points,
+      manualDiscountPercent,
+    });
+    return { items, pricingResult };
+  }
+
+  private static readonly APPROVAL_TTL_MS = 30 * 60 * 1000;
+
+  private async findUsableApproval(id: string, store_id: number, cashier_id: number) {
+    const row = await this.prisma.discountApproval.findUnique({ where: { id } });
+    if (
+      !row ||
+      row.store_id !== store_id ||
+      row.cashier_id !== cashier_id ||
+      row.used_at ||
+      Date.now() - row.createdAt.getTime() > PosOrdersService.APPROVAL_TTL_MS
+    ) {
+      throw new BadRequestException('Discount approval is invalid or expired. Apply the discount again.');
+    }
+    return row;
+  }
+
+  private async consumeApproval(tx: any, id: string, order_id: number) {
+    const { count } = await tx.discountApproval.updateMany({
+      where: { id, used_at: null },
+      data: { used_at: new Date(), order_id },
+    });
+    if (count !== 1) throw new BadRequestException('This discount approval was already used.');
+  }
+
+  private async recordCounterCash(
+    tx: any,
+    p: { store_id: number; business_day_id: number; user_id: number; order_id: number; method: string; total: number; splitCash?: number },
+  ) {
+    const method = String(p.method || '').toUpperCase();
+    const amount =
+      method === 'CASH' ? p.total : method === 'SPLIT' ? Math.min(p.total, Math.max(0, Number(p.splitCash) || 0)) : 0;
+    if (amount <= 0) return;
+    await tx.cashFlow.create({
+      data: {
+        store_id: p.store_id,
+        business_day_id: p.business_day_id,
+        user_id: p.user_id,
+        type: 'CASH_IN',
+        amount,
+        comment: `Order #${p.order_id} Cash Sale`,
+      },
+    });
+  }
+
   // آرڈر VOID کریں (مینیجر PIN لازمی)
   async voidOrder(
     id: number,
@@ -386,6 +501,26 @@ export class PosOrdersService {
 
     if (!kotBeforeVoid || kotBeforeVoid.status === 'NEW') {
       await this.inventoryService.restoreForVoidedOrder(id, body.approved_by);
+    }
+    await releaseCoupon(this.prisma, { orderId: id });
+
+    // Reverse the cash this counter sale put into the drawer.
+    const sale = order?.business_day_id
+      ? await this.prisma.cashFlow.findFirst({
+          where: { store_id: order.store_id, type: 'CASH_IN', comment: `Order #${id} Cash Sale` },
+        })
+      : null;
+    if (sale) {
+      await this.prisma.cashFlow.create({
+        data: {
+          store_id: sale.store_id,
+          business_day_id: sale.business_day_id,
+          user_id: body.approved_by,
+          type: 'CASH_OUT',
+          amount: sale.amount,
+          comment: `Order #${id} Void Refund`,
+        },
+      });
     }
 
     // Free the dine-in table (if any) this order was holding.
@@ -449,7 +584,7 @@ export class PosOrdersService {
     await this.tablesService.releaseTableByOrderId(id);
 
     // If cash payment and active business day exists, record CashFlow
-    if (body.payment_method === 'CASH' && existing.business_day_id) {
+    if (body.payment_method === 'CASH' && existing.business_day_id && existing.payment_status !== 'PAID') {
       try {
         await this.prisma.cashFlow.create({
           data: {
@@ -511,6 +646,45 @@ export class PosOrdersService {
 
     const total = orders.reduce((s, o) => s + o.total_amount, 0);
     return { total, orders: orders.length, voids, business_day_id: openDay.id };
+  }
+
+  // Line prices for a queued (KOT) order. The sale already happened at the
+  // counter, so a line the catalog can no longer resolve is kept as it was
+  // instead of blocking the sync; the order total is what was collected.
+  private async priceOfflineLines(tx: any, store_id: number, items: any[], categories: Map<number, number>) {
+    const store = await tx.store.findUnique({ where: { id: store_id }, select: { brand_id: true } });
+    return Promise.all(
+      items.map(async (i: any) => {
+        const line = {
+          product_id: i.id || 1, // Extract product_id from structured local cart
+          quantity: i.qty || 1,
+          price: i.price || 0,
+        };
+        if (!store) return line;
+        const modifiers: any[] = Array.isArray(i.modifiers) ? i.modifiers : [];
+        try {
+          const [priced] = await priceFromCatalog(
+            tx,
+            store_id,
+            store.brand_id,
+            [
+              {
+                ...line,
+                variant_id: i.variant_id,
+                modifier_ids: modifiers.filter((m) => m.groupId !== 'extra-toppings').map((m) => m.modifierId),
+                topping_ids: modifiers.filter((m) => m.groupId === 'extra-toppings').map((m) => m.modifierId),
+              },
+            ],
+            { requireSellable: false, keepHigherClientPrice: 'always' },
+          );
+          if (priced.category_id != null) categories.set(line.product_id, priced.category_id);
+          return { ...line, price: priced.price, ...(i.variant_id ? { variant_id: Number(i.variant_id) } : {}) };
+        } catch (e) {
+          if (!(e instanceof BadRequestException)) throw e;
+          return line;
+        }
+      }),
+    );
   }
 
   // Sync locally stored Dexie offline orders
@@ -591,6 +765,29 @@ export class PosOrdersService {
           ? (kotStatus === 'NEW' ? 'PENDING' : kotStatus) // matches createOrder's own PENDING->PREPARING->READY progression
           : (order.status === 'READY' ? 'DELIVERED' : 'PAID'); // unchanged for Dine In / Take Away
 
+        const categories = new Map<number, number>();
+        const lines = await this.priceOfflineLines(tx, order.store_id, items, categories);
+
+        // The server prices queued sales too, so the recorded amount follows the
+        // promotions and approved discount, not whatever the till computed.
+        const soldAt = this.clampSoldAt(order.soldAt, openDay?.dayStart);
+        let approval: any = null;
+        if (order.discount_approval_id) {
+          const row = await tx.discountApproval.findUnique({ where: { id: order.discount_approval_id } });
+          if (row && row.store_id === order.store_id && !row.used_at) approval = row;
+        }
+        const priced = lines.length
+          ? await this.pricing.calculatePricing({
+              store_id: order.store_id,
+              items: lines.map((l: any) => ({ ...l, category_id: categories.get(l.product_id) })),
+              channel: 'pos',
+              orderType: isDelivery ? 'DELIVERY' : 'OTHER',
+              manualDiscountPercent: approval?.percent,
+              at: soldAt,
+            })
+          : null;
+        const total = priced ? priced.total : order.totalAmount || 0;
+
         const newOrder = await tx.order.create({
           data: {
             store_id: order.store_id,
@@ -599,7 +796,13 @@ export class PosOrdersService {
             customer_id: resolvedCustomerId,
             order_source: isDelivery ? 'Delivery' : 'OFFLINE_SYNC',
             status: orderStatus,
-            total_amount: order.totalAmount || 0,
+            total_amount: total,
+            discount: priced?.discount ?? 0,
+            tax_amount: priced?.tax ?? 0,
+            delivery_fee: priced?.deliveryFee ?? 0,
+            promotion_discount: priced?.promotionDiscount ?? 0,
+            manual_discount: priced?.manualDiscount ?? 0,
+            discount_approved_by: approval?.approved_by ?? null,
             payment_status: isDelivery ? 'UNPAID' : 'PAID',
             payment_method: isDelivery ? 'COD' : (order.paymentMethod || 'CASH'),
             is_offline: true,
@@ -618,15 +821,25 @@ export class PosOrdersService {
             // the real Order.
             delivery_address: order.customerAddress || null,
             items: {
-              create: items.map((i: any) => ({
-                product_id: i.id || 1, // Extract product_id from structured local cart
-                quantity: i.qty || 1,
-                price: i.price || 0,
-              })),
+              create: lines,
             },
           },
           include: { items: { include: { product: true } }, customer: true },
         });
+
+        if (approval) await this.consumeApproval(tx, approval.id, newOrder.id);
+        if (!isDelivery && openDay) {
+          await this.recordCounterCash(tx, {
+            store_id: order.store_id,
+            business_day_id: openDay.id,
+            user_id: order.created_by || openDay.started_by,
+            order_id: newOrder.id,
+            // The KOT screen queues a split payment as "Split (Cash: x, Card: y)".
+            method: /^split/i.test(newOrder.payment_method || '') ? 'SPLIT' : newOrder.payment_method,
+            total,
+            splitCash: Number(/cash:\s*([\d.]+)/i.exec(newOrder.payment_method || '')?.[1] ?? 0),
+          });
+        }
 
         if (isDelivery) {
           await tx.kOT.create({
@@ -670,6 +883,13 @@ export class PosOrdersService {
         .catch((err) => console.error(`[PosOrders] Failed to deduct inventory for synced #${orderId}:`, err));
     }
     return syncResult;
+  }
+
+  // The till's sale time, only trusted inside the open business day.
+  private clampSoldAt(soldAt: unknown, dayStart?: Date): Date | undefined {
+    const t = typeof soldAt === 'string' ? Date.parse(soldAt) : NaN;
+    if (!Number.isFinite(t) || !dayStart) return undefined;
+    return t >= new Date(dayStart).getTime() && t <= Date.now() ? new Date(t) : undefined;
   }
 
   // Delivery lifecycle progression for POS-native delivery orders

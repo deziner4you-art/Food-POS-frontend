@@ -11,11 +11,13 @@ import { CampaignResolverModule } from './campaign-resolver.module';
 
 import { PricingService } from './pricing.service';
 import { PromotionEngine } from './promotion-engine.service';
+import { DiscountController } from './discount.controller';
+import { DiscountService } from './discount.service';
 
 @Module({
   imports: [PrismaModule, InventoryModule, CustomersModule, TablesModule, SubscriptionModule, CampaignResolverModule],
-  controllers: [PosOrdersController],
-  providers: [PosOrdersService, AppGateway, PricingService, PromotionEngine],
+  controllers: [PosOrdersController, DiscountController],
+  providers: [DiscountService, PosOrdersService, AppGateway, PricingService, PromotionEngine],
   exports: [PosOrdersService, PricingService, PromotionEngine],
 })
 export class PosOrdersModule {}

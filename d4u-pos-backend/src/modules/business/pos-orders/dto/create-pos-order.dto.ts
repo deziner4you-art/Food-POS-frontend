@@ -10,6 +10,7 @@ import {
   Min,
   Max,
   ArrayMinSize,
+  ArrayMaxSize,
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -42,6 +43,20 @@ export class PosOrderItemDto {
   @IsString()
   @IsOptional()
   special_inst?: string;
+
+  // Chosen add-ons (Modifier ids) and extra toppings (product ids). The server
+  // prices the line from these; see catalog-price.util.ts.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsInt({ each: true })
+  modifier_ids?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsInt({ each: true })
+  topping_ids?: number[];
 }
 
 export class CreatePosOrderDto {
@@ -116,6 +131,17 @@ export class CreatePosOrderDto {
   @IsOptional()
   @MaxLength(100)
   client_request_id?: string;
+
+  // From POST /discounts/approve. `discount` above is ignored for pricing.
+  @IsString()
+  @IsOptional()
+  @MaxLength(60)
+  discount_approval_id?: string;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  cash_amount?: number;
 
   // MARKETING-003 §9 — Order Details / Promotion Stack Explainer: what the
   // client-side decision engine (POS/Waiter/Website) blocked or overrode
