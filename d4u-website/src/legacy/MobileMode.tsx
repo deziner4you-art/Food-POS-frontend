@@ -301,8 +301,8 @@ export default function MobileMode({
     try {
       const res = await fetch(`${BACKEND_URL}/online-orders/${targetOrder.id}/feedback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rating: feedbackRating, comment: feedbackComment })
+        headers: customerHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ rating: feedbackRating, comment: feedbackComment, feedback_token: localStorage.getItem(`d4u_feedback_${targetOrder.id}`) || undefined })
       });
       if (res.ok) {
         setFeedbackSubmitted(true);

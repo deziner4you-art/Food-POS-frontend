@@ -1,6 +1,6 @@
 import { priceFromCatalog } from '../../../common/utils/catalog-price.util';
 import { consumeCoupon, releaseCoupon } from '../coupons/coupon.util';
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma/prisma.service';
 import { AppGateway } from '../../../app.gateway';
@@ -9,6 +9,9 @@ import { CustomersService } from '../customers/customers.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { normalizePhone } from '../../../common/utils/phone.util';
 import { formatOnlineOrderForRider } from '../../../common/utils/delivery-identity.util';
+import { feedbackToken, isFeedbackToken } from './feedback-token.util';
+
+const FEEDBACK_STATUSES = ['DELIVERED', 'WAITING_CASH_SETTLEMENT', 'SETTLED', 'COMPLETED'];
 
 @Injectable()
 export class OnlineOrdersService {
@@ -214,7 +217,7 @@ export class OnlineOrdersService {
       }
     }
 
-    return { success: true, order: updatedOrder };
+    return { success: true, order: updatedOrder, feedback_token: feedbackToken(updatedOrder) };
   }
 
   // Task #2Q-D1: previously unscoped by any tenant boundary -- any caller
@@ -920,23 +923,32 @@ export class OnlineOrdersService {
     }
   }
 
-  async postFeedback(id: number, rating: number, comment: string) {
-    try {
-      const updated = await this.prisma.onlineOrder.update({
-        where: { id },
-        data: {
-          feedback: {
-            rating: rating || 5,
-            comment: comment || '',
-            timestamp: new Date().toISOString(),
-          },
-        },
-      });
-
-      console.log(`[FEEDBACK] Order #${id} — Rating: ${rating}`);
-      return { success: true, order: updated };
-    } catch (error) {
-      throw new NotFoundException('Order not found');
+  /**
+   * Public: order numbers are guessable, so the caller must show the order's own
+   * token or be the signed-in customer who placed it, and gets nothing back.
+   */
+  async postFeedback(id: number, rating: number, comment: string | undefined, proof: { token?: string; customerId?: number | null }) {
+    const order = Number.isInteger(id) && id > 0 ? await this.prisma.onlineOrder.findUnique({ where: { id } }) : null;
+    if (!order || !(isFeedbackToken(order, proof.token) || (await this.isOwnOrder(order, proof.customerId)))) {
+      throw new ForbiddenException('You cannot review this order.');
     }
+    if (!FEEDBACK_STATUSES.includes(order.status)) {
+      throw new ConflictException('You can review the order once it has been delivered.');
+    }
+    const saved = await this.prisma.onlineOrder.updateMany({
+      where: { id, feedback: { equals: Prisma.AnyNull } },
+      data: { feedback: { rating, comment: comment?.trim() || '', timestamp: new Date().toISOString() } },
+    });
+    if (saved.count === 0) throw new ConflictException('This order has already been reviewed.');
+    return { success: true };
+  }
+
+  private async isOwnOrder(order: { store_id: number; customerPhone: string }, customerId?: number | null): Promise<boolean> {
+    if (!customerId) return false;
+    const [customer, store] = await Promise.all([
+      this.prisma.customer.findUnique({ where: { id: customerId }, select: { phone: true, brand_id: true } }),
+      this.prisma.store.findUnique({ where: { id: order.store_id }, select: { brand_id: true } }),
+    ]);
+    return !!customer && customer.brand_id === store?.brand_id && normalizePhone(customer.phone) === normalizePhone(order.customerPhone);
   }
 }

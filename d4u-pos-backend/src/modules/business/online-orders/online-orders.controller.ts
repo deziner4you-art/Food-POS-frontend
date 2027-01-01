@@ -284,12 +284,11 @@ export class OnlineOrdersController {
   // token, and the project's own migration handover doc describes this as
   // a customer-facing "working post-delivery star-rating + comment flow").
   @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60 * 1000, limit: 10 } })
   @Post(':id/feedback')
-  postFeedback(@Param('id') id: string, @Body() body: PostFeedbackDto) {
-    return this.service.postFeedback(
-      Number(id),
-      body.rating as any,
-      body.comment as any,
-    );
+  async postFeedback(@Param('id') id: string, @Body() body: PostFeedbackDto, @Headers('x-customer-token') token?: string) {
+    const customerId = await this.webAuth.customerFromToken(token);
+    return this.service.postFeedback(Number(id), body.rating, body.comment, { token: body.feedback_token, customerId });
   }
 }

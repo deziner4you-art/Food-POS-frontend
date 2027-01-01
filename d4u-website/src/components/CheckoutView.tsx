@@ -227,6 +227,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({ onBackToMenu, onOrde
       // entirely. TrackOrderPage showed "Rs. NaN" for the amount until the
       // first order_updated socket event happened to arrive and backfill
       // the real fields; now it has them from the very first render.
+      if (data.feedback_token) localStorage.setItem(`d4u_feedback_${data.order.id}`, data.feedback_token);
       onOrderPlaced(data.order);
       clearCart();
       navigate('/track');

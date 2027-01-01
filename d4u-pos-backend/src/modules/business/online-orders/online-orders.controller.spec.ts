@@ -199,13 +199,14 @@ describe('OnlineOrdersController', () => {
       expect(permissions).toBeUndefined();
     });
 
-    it('handler delegation to the service is unchanged', () => {
+    it('handler delegation to the service is unchanged', async () => {
       const service = { postFeedback: jest.fn() };
+      (controller as any).webAuth = { customerFromToken: jest.fn().mockResolvedValue(null) };
       (controller as any).service = service;
 
-      controller.postFeedback('42', { rating: 5, comment: 'Great!' } as any);
+      await controller.postFeedback('42', { rating: 5, comment: 'Great!', feedback_token: 't' } as any);
 
-      expect(service.postFeedback).toHaveBeenCalledWith(42, 5, 'Great!');
+      expect(service.postFeedback).toHaveBeenCalledWith(42, 5, 'Great!', { token: 't', customerId: null });
     });
   });
 

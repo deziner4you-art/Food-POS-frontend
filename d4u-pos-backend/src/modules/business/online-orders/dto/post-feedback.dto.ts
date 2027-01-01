@@ -1,9 +1,20 @@
-import { IsOptional } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class PostFeedbackDto {
-  @IsOptional()
-  rating?: number | string;
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  rating: number;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(500)
   comment?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  feedback_token?: string;
 }
